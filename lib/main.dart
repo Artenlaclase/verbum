@@ -1,3 +1,5 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,17 +9,37 @@ import 'core/providers/app_providers.dart';
 import 'core/theme/app_theme.dart';
 import 'features/home/presentation/home_screen.dart';
 
+/// Bandera de compilación para pruebas aisladas contra Firebase Emulator (`demo-verbum`).
+/// Activar solo con `--dart-define=USE_FIREBASE_EMULATOR=true`.
+const bool kUseFirebaseEmulator =
+    bool.fromEnvironment('USE_FIREBASE_EMULATOR', defaultValue: false);
+
+const FirebaseOptions _demoEmulatorFirebaseOptions = FirebaseOptions(
+  apiKey: 'demo-verbum-api-key',
+  appId: '1:000000000000:web:demoverbum0001',
+  messagingSenderId: '000000000000',
+  projectId: 'demo-verbum',
+  authDomain: '127.0.0.1',
+);
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   // Inicialización de SQLite para la plataforma activa (FFI desktop, Web o móvil)
   initPlatformDatabase();
 
-  // Inicialización de Firebase con fallback seguro
+  // Inicialización de Firebase con aislamiento estricto cuando corre en modo Emulator
   try {
     await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
+      options: kUseFirebaseEmulator
+          ? _demoEmulatorFirebaseOptions
+          : DefaultFirebaseOptions.currentPlatform,
     );
+    if (kUseFirebaseEmulator) {
+      await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
+      FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8085);
+      debugPrint('Firebase conectado exclusivamente a Emulator (demo-verbum)');
+    }
   } catch (e) {
     debugPrint('Aviso Firebase: No inicializado o credenciales pendientes ($e)');
   }
