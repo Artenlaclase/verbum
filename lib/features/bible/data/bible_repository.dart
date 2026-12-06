@@ -4,16 +4,45 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:sqflite/sqflite.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/utils/bible_reference_parser.dart';
+import '../../../core/utils/verse_identity.dart';
 import '../models/bible_book.dart';
 import '../models/bible_verse.dart';
 import 'bible_initial_data.dart';
 
 class BibleRepository {
   final DatabaseHelper _dbHelper;
+  final String editionCode;
   final Map<int, Map<String, dynamic>> _loadedBooksCache = {};
 
-  BibleRepository({DatabaseHelper? dbHelper})
-      : _dbHelper = dbHelper ?? DatabaseHelper.instance;
+  BibleRepository({
+    DatabaseHelper? dbHelper,
+    this.editionCode = VerseIdentity.defaultEditionCode,
+  }) : _dbHelper = dbHelper ?? DatabaseHelper.instance;
+
+  /// Construye un [BibleVerse] centralizando la generación de identificadores con [VerseIdentity],
+  /// conservando temporalmente el ID legado (`legacyNumericId`) en `BibleVerse.id`.
+  BibleVerse _buildVerse({
+    required int libroId,
+    required int capitulo,
+    required int numero,
+    required String texto,
+    int? legacyIdOverride,
+    BibleBook? book,
+  }) {
+    final identity = VerseIdentity(
+      editionCode: editionCode,
+      libroId: libroId,
+      capitulo: capitulo,
+      versiculo: numero,
+    );
+    return BibleVerse.withIdentity(
+      identity: identity,
+      texto: texto,
+      legacyId: legacyIdOverride,
+      libroNombre: book?.nombre,
+      libroAbreviatura: book?.abreviatura,
+    );
+  }
 
   /// Carga bajo demanda el archivo JSON del libro desde los assets empaquetados
   Future<Map<String, dynamic>?> _loadBookJson(int libroId) async {
@@ -143,14 +172,12 @@ class BibleRepository {
 
         for (final num in sortedKeys) {
           final text = versesMap['$num'] as String;
-          versesList.add(BibleVerse(
-            id: (libroId * 100000) + (capitulo * 1000) + num,
+          versesList.add(_buildVerse(
             libroId: libroId,
             capitulo: capitulo,
             numero: num,
             texto: text,
-            libroNombre: book?.nombre,
-            libroAbreviatura: book?.abreviatura,
+            book: book,
           ));
         }
 
@@ -163,14 +190,13 @@ class BibleRepository {
     // 2. Si no se encontró en los JSON empaquetados, buscar en los versículos semilla iniciales
     final inMemoryMatches = BibleInitialData.seedVerses
         .where((v) => v.libroId == libroId && v.capitulo == capitulo)
-        .map((v) => BibleVerse(
-              id: v.id,
+        .map((v) => _buildVerse(
               libroId: v.libroId,
               capitulo: v.capitulo,
               numero: v.numero,
               texto: v.texto,
-              libroNombre: book?.nombre,
-              libroAbreviatura: book?.abreviatura,
+              legacyIdOverride: v.id,
+              book: book,
             ))
         .toList();
 
@@ -181,14 +207,12 @@ class BibleRepository {
     // 3. Si por algún motivo extremo no se encontrara el archivo
     return List.generate(10, (index) {
       final num = index + 1;
-      return BibleVerse(
-        id: (libroId * 10000) + (capitulo * 100) + num,
+      return _buildVerse(
         libroId: libroId,
         capitulo: capitulo,
         numero: num,
-        texto: '[$num] Texto bíblico de ${book?.nombre ?? "Libro"} $capitulo:$num (RVR09).',
-        libroNombre: book?.nombre,
-        libroAbreviatura: book?.abreviatura,
+        texto: '[$num] Texto bíblico de ${book?.nombre ?? "Libro"} $capitulo:$num ($editionCode).',
+        book: book,
       );
     });
   }
@@ -216,29 +240,50 @@ class BibleRepository {
       final bookJson = await _loadBookJson(book.id);
       if (bookJson == null) continue;
 
-      final chapters = bookJson['chapters'] as Map<String, dynamic>?;
-      if (chapters == null) continue;
+      final chapters = (bookJson['chapters'] as Map<String, dynamic>?) ?? bookJson;
+      final sortedChapterNums = chapters.keys
+          .map(int.tryParse)
+          .whereType<int>()
+          .toList()
+        ..sort();
 
-      for (final chEntry in chapters.entries) {
+      for (final chapterNum in sortedChapterNums) {
         if (results.length >= maxResults) break;
-        final chapterNum = int.tryParse(chEntry.key);
-        if (chapterNum == null) continue;
+        final rawVerses = chapters['$chapterNum'];
 
-        final versesList = chEntry.value as List<dynamic>;
-        for (int i = 0; i < versesList.length; i++) {
-          final text = versesList[i].toString();
-          if (_normalize(text).contains(lower)) {
-            final verseNum = i + 1;
-            results.add(BibleVerse(
-              id: book.id * 100000 + chapterNum * 1000 + verseNum,
-              libroId: book.id,
-              capitulo: chapterNum,
-              numero: verseNum,
-              texto: text,
-              libroNombre: book.nombre,
-              libroAbreviatura: book.abreviatura,
-            ));
-            if (results.length >= maxResults) break;
+        if (rawVerses is Map<String, dynamic>) {
+          final sortedVerseNums = rawVerses.keys
+              .map(int.tryParse)
+              .whereType<int>()
+              .toList()
+            ..sort();
+          for (final verseNum in sortedVerseNums) {
+            final text = rawVerses['$verseNum']?.toString() ?? '';
+            if (_normalize(text).contains(lower)) {
+              results.add(_buildVerse(
+                libroId: book.id,
+                capitulo: chapterNum,
+                numero: verseNum,
+                texto: text,
+                book: book,
+              ));
+              if (results.length >= maxResults) break;
+            }
+          }
+        } else if (rawVerses is List<dynamic>) {
+          for (int i = 0; i < rawVerses.length; i++) {
+            final text = rawVerses[i].toString();
+            if (_normalize(text).contains(lower)) {
+              final verseNum = i + 1;
+              results.add(_buildVerse(
+                libroId: book.id,
+                capitulo: chapterNum,
+                numero: verseNum,
+                texto: text,
+                book: book,
+              ));
+              if (results.length >= maxResults) break;
+            }
           }
         }
       }
@@ -261,8 +306,7 @@ class BibleRepository {
         if (range.startVerse == null) {
           // Capítulo completo
           for (final v in chapterVerses) {
-            final key = '${v.capitulo}:${v.numero}';
-            if (seenVerseKeys.add(key)) results.add(v);
+            if (seenVerseKeys.add(v.canonicalKey)) results.add(v);
           }
         } else {
           final startV = range.startVerse!;
@@ -271,8 +315,7 @@ class BibleRepository {
             (v) => v.numero >= startV && v.numero <= endV,
           );
           for (final v in matched) {
-            final key = '${v.capitulo}:${v.numero}';
-            if (seenVerseKeys.add(key)) results.add(v);
+            if (seenVerseKeys.add(v.canonicalKey)) results.add(v);
           }
         }
       } else {
@@ -283,21 +326,18 @@ class BibleRepository {
             final startV = range.startVerse ?? 1;
             final matched = chapterVerses.where((v) => v.numero >= startV);
             for (final v in matched) {
-              final key = '${v.capitulo}:${v.numero}';
-              if (seenVerseKeys.add(key)) results.add(v);
+              if (seenVerseKeys.add(v.canonicalKey)) results.add(v);
             }
           } else if (ch == range.endChapter) {
             final endV = range.endVerse ?? (chapterVerses.isNotEmpty ? chapterVerses.last.numero : 999);
             final matched = chapterVerses.where((v) => v.numero <= endV);
             for (final v in matched) {
-              final key = '${v.capitulo}:${v.numero}';
-              if (seenVerseKeys.add(key)) results.add(v);
+              if (seenVerseKeys.add(v.canonicalKey)) results.add(v);
             }
           } else {
             // Capítulos intermedios completos
             for (final v in chapterVerses) {
-              final key = '${v.capitulo}:${v.numero}';
-              if (seenVerseKeys.add(key)) results.add(v);
+              if (seenVerseKeys.add(v.canonicalKey)) results.add(v);
             }
           }
         }
