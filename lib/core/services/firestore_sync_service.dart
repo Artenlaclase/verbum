@@ -426,11 +426,14 @@ class FirestoreSyncService {
 
   Future<String> addHighlight(Map<String, dynamic> hlMap) async {
     if (!_hasUser) return '';
+    final versiculoId = hlMap['versiculo_id'];
     final docId = (hlMap['remote_id'] as String?) ??
-        IdGenerator.deterministicId(
-          'hl',
-          '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
-        );
+        (versiculoId != null
+            ? 'hl_v_$versiculoId'
+            : IdGenerator.deterministicId(
+                'hl',
+                '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
+              ));
     final payload = {
       ...hlMap,
       'remote_id': docId,
@@ -472,14 +475,18 @@ class FirestoreSyncService {
       }).toList();
 
       if (libroId != null && capitulo != null) {
-        return list.where((h) {
+        final primaryPrefix = libroId * 100000 + capitulo * 1000;
+        final legacyPrefix = libroId * 1000000 + capitulo * 1000;
+        final filtered = list.where((h) {
           final vId = h.versiculoId;
-          // Soporta ID compuesto (libroId * 1000000 + capitulo * 1000 + numero) o filtro por referencia
-          final encodedPrefix = libroId * 1000000 + capitulo * 1000;
-          if (vId >= encodedPrefix && vId < encodedPrefix + 1000) return true;
+          if (vId >= primaryPrefix && vId < primaryPrefix + 1000) return true;
+          if (vId >= legacyPrefix && vId < legacyPrefix + 1000) return true;
           return h.referencia != null && h.referencia!.contains(' $capitulo:');
         }).toList();
+        filtered.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+        return filtered;
       }
+      list.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
       return list;
     } catch (e) {
       debugPrint('FirestoreSyncService getHighlights: $e');

@@ -497,10 +497,24 @@ class ProfileRepository {
 
   Future<void> addHighlight(int versiculoId, String color) async {
     if (!_isAuthenticated) return;
-    await _enforceAnnotationLimit();
+
+    final prefs = await SharedPreferences.getInstance();
+    final existingList = prefs.getStringList('verbum_highlights') ?? [];
+    final alreadyHighlighted = existingList.any((s) {
+      try {
+        final m = jsonDecode(s) as Map<String, dynamic>;
+        return m['versiculo_id'] == versiculoId;
+      } catch (_) {
+        return false;
+      }
+    });
+    if (!alreadyHighlighted) {
+      await _enforceAnnotationLimit();
+    }
 
     final nowIso = DateTime.now().toIso8601String();
-    final remoteId = IdGenerator.uuidV4();
+    // Identificador determinista por versículo: evita duplicados al cambiar de color
+    final remoteId = 'hl_v_$versiculoId';
     final hlMap = {
       'remote_id': remoteId,
       'perfil_id': 1,
@@ -513,18 +527,25 @@ class ProfileRepository {
     final db = await _dbHelper.database;
     if (db != null) {
       try {
+        await db.delete('subrayados', where: 'versiculo_id = ?', whereArgs: [versiculoId]);
         await db.insert('subrayados', hlMap, conflictAlgorithm: ConflictAlgorithm.replace);
       } catch (e) {
         debugPrint('ProfileRepository addHighlight SQLite warning: $e');
       }
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    final list = prefs.getStringList('verbum_highlights') ?? [];
-    list.add(jsonEncode(hlMap));
-    await prefs.setStringList('verbum_highlights', list);
+    existingList.removeWhere((s) {
+      try {
+        final m = jsonDecode(s) as Map<String, dynamic>;
+        return m['versiculo_id'] == versiculoId || m['remote_id'] == remoteId;
+      } catch (_) {
+        return false;
+      }
+    });
+    existingList.add(jsonEncode(hlMap));
+    await prefs.setStringList('verbum_highlights', existingList);
 
-    unawaited(_firestore.addHighlight(hlMap));
+    await _firestore.addHighlight(hlMap);
   }
 
   Future<List<UserHighlight>> getHighlightsForChapter(int libroId, int capitulo) async {
@@ -558,11 +579,16 @@ class ProfileRepository {
 
     final prefs = await SharedPreferences.getInstance();
     final list = prefs.getStringList('verbum_highlights') ?? [];
-    final encodedPrefix = libroId * 1000000 + capitulo * 1000;
-    return list
+    final primaryPrefix = libroId * 100000 + capitulo * 1000;
+    final legacyPrefix = libroId * 1000000 + capitulo * 1000;
+    final filtered = list
         .map((s) => UserHighlight.fromMap(jsonDecode(s) as Map<String, dynamic>))
-        .where((h) => h.versiculoId >= encodedPrefix && h.versiculoId < encodedPrefix + 1000)
+        .where((h) =>
+            (h.versiculoId >= primaryPrefix && h.versiculoId < primaryPrefix + 1000) ||
+            (h.versiculoId >= legacyPrefix && h.versiculoId < legacyPrefix + 1000))
         .toList();
+    filtered.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+    return filtered;
   }
 
   Future<void> addNote(int versiculoId, String contenido) async {

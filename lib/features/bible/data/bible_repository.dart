@@ -230,7 +230,7 @@ class BibleRepository {
           if (_normalize(text).contains(lower)) {
             final verseNum = i + 1;
             results.add(BibleVerse(
-              id: book.id * 1000000 + chapterNum * 1000 + verseNum,
+              id: book.id * 100000 + chapterNum * 1000 + verseNum,
               libroId: book.id,
               capitulo: chapterNum,
               numero: verseNum,
