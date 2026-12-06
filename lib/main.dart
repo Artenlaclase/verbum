@@ -20,7 +20,7 @@ const FirebaseOptions _demoEmulatorFirebaseOptions = FirebaseOptions(
   appId: '1:000000000000:web:demoverbum0001',
   messagingSenderId: '000000000000',
   projectId: 'demo-verbum',
-  authDomain: '127.0.0.1',
+  authDomain: 'localhost',
 );
 
 void main() async {
@@ -37,12 +37,21 @@ void main() async {
           : DefaultFirebaseOptions.currentPlatform,
     );
     if (kUseFirebaseEmulator) {
-      await FirebaseAuth.instance.useAuthEmulator('127.0.0.1', 9099);
-      FirebaseFirestore.instance.useFirestoreEmulator('127.0.0.1', 8085);
+      await FirebaseAuth.instance.useAuthEmulator('localhost', 9099);
+      FirebaseFirestore.instance.useFirestoreEmulator('localhost', 8085);
       debugPrint('Firebase conectado exclusivamente a Emulator (demo-verbum)');
     }
+    // En Web, FirebaseAuth usa IndexedDB (Persistence.LOCAL / indexedDBLocalPersistence) por defecto.
+    // No sobrescribir con setPersistence(Persistence.LOCAL) al arrancar porque fuerza
+    // browserLocalPersistence síncrona, disparando accounts:lookup antes de useAuthEmulator.
+    // Esperamos la primera emisión de authStateChanges para restaurar la sesión antes de renderizar.
     if (kIsWeb) {
-      await FirebaseAuth.instance.setPersistence(Persistence.LOCAL);
+      try {
+        await FirebaseAuth.instance
+            .authStateChanges()
+            .first
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
     }
   } catch (e) {
     debugPrint('Aviso Firebase: No inicializado o credenciales pendientes ($e)');
