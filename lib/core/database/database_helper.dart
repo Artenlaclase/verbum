@@ -39,8 +39,15 @@ class DatabaseHelper {
       path = p.join(dbPath, filePath);
     }
 
+    return openAtPath(path);
+  }
+
+  /// Abre (y migra si corresponde) una base SQLite en una ruta explícita.
+  /// Útil para pruebas aisladas con `sqflite_common_ffi` sin tocar bases reales.
+  Future<Database> openAtPath(String fullPath) async {
+    initPlatformDatabase();
     return await openDatabase(
-      path,
+      fullPath,
       version: DatabaseSchema.version,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
