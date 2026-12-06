@@ -209,7 +209,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -263,11 +263,11 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _buildColorDot(verse, '#FFF176'), // Amarillo
-                      _buildColorDot(verse, '#A5D6A7'), // Verde
-                      _buildColorDot(verse, '#90CAF9'), // Azul
-                      _buildColorDot(verse, '#F48FB1'), // Rosa
-                      _buildColorDot(verse, '#CE93D8'), // Morado
+                      _buildColorDot(verse, '#FFF176', 'Amarillo'),
+                      _buildColorDot(verse, '#A5D6A7', 'Verde'),
+                      _buildColorDot(verse, '#90CAF9', 'Azul'),
+                      _buildColorDot(verse, '#F48FB1', 'Rosa'),
+                      _buildColorDot(verse, '#CE93D8', 'Morado'),
                     ],
                   ),
                 ),
@@ -353,28 +353,55 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     return false;
   }
 
-  Widget _buildColorDot(BibleVerse verse, String colorHex) {
-    return InkWell(
-      onTap: () async {
-        Navigator.pop(context);
-        if (!_requireAuthForStudy('subrayar versículos')) return;
-        final profileRepo = ref.read(profileRepositoryProvider);
-        await profileRepo.addHighlight(verse.id, colorHex);
-        setState(() {
-          _highlights[verse.id] = colorHex;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Versículo resaltado')),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(
-          color: Color(int.parse('0xFF${colorHex.replaceAll('#', '')}')),
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.black26),
+  Widget _buildColorDot(BibleVerse verse, String colorHex, String colorName) {
+    final isSelected =
+        _highlights[verse.id]?.toUpperCase() == colorHex.toUpperCase();
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: 'Subrayar en $colorName',
+      child: Tooltip(
+        message: 'Subrayar en $colorName',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          canRequestFocus: true,
+          onTap: () async {
+            Navigator.pop(context);
+            if (!_requireAuthForStudy('subrayar versículos')) return;
+            final profileRepo = ref.read(profileRepositoryProvider);
+            try {
+              await profileRepo.addHighlight(verse.id, colorHex);
+              ref.invalidate(readingStatsProvider);
+              if (!mounted) return;
+              setState(() {
+                _highlights[verse.id] = colorHex;
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Versículo resaltado en $colorName')),
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(e.toString())),
+              );
+            }
+          },
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 4),
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: Color(int.parse('0xFF${colorHex.replaceAll('#', '')}')),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isSelected ? AppTheme.primaryGold : Colors.black26,
+                width: isSelected ? 2.2 : 1.0,
+              ),
+            ),
+            child: isSelected
+                ? const Icon(Icons.check, size: 14, color: Colors.black87)
+                : null,
+          ),
         ),
       ),
     );
