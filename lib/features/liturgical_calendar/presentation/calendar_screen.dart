@@ -89,7 +89,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                   color: isDark ? const Color(0xFF1E2024) : Colors.white,
                   borderRadius: BorderRadius.circular(16),
                   boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 10),
+                    BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10),
                   ],
                 ),
                 child: Row(
@@ -124,7 +124,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
-                          color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5),
+                          color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.5),
                         ),
                       ),
                     ),
@@ -166,7 +166,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     child: Container(
                       decoration: BoxDecoration(
                         color: isSelected
-                            ? color.withOpacity(0.25)
+                            ? color.withValues(alpha: 0.25)
                             : (isDark ? const Color(0xFF1E2024) : Colors.white),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
@@ -223,7 +223,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         gradient: LiturgicalColors.getGradient(cardColor),
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
-          BoxShadow(color: cardColor.withOpacity(0.3), blurRadius: 12, offset: const Offset(0, 6)),
+          BoxShadow(color: cardColor.withValues(alpha: 0.3), blurRadius: 12, offset: const Offset(0, 6)),
         ],
       ),
       padding: const EdgeInsets.all(20),
@@ -236,7 +236,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
               Text(
                 '${day.fecha.day} de ${_monthNames[day.fecha.month - 1]} de ${day.fecha.year}',
                 style: TextStyle(
-                  color: textColor.withOpacity(0.9),
+                  color: textColor.withValues(alpha: 0.9),
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                 ),
@@ -244,7 +244,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: textColor.withOpacity(0.2),
+                  color: textColor.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
@@ -266,7 +266,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           const SizedBox(height: 4),
           Text(
             'Grado: ${day.rango.toUpperCase()} • Ciclo ${day.cicloDominical} • Año ${day.cicloFerial}',
-            style: TextStyle(color: textColor.withOpacity(0.85), fontSize: 12),
+            style: TextStyle(color: textColor.withValues(alpha: 0.85), fontSize: 12),
           ),
           const SizedBox(height: 16),
           const Divider(color: Colors.white24),
@@ -276,7 +276,24 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 13),
           ),
           const SizedBox(height: 8),
-          Column(
+          if (day.lecturas.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: textColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                'Las lecturas de esta fecha estarán disponibles al incorporar el Leccionario Romano autorizado completo.',
+                style: TextStyle(
+                  color: textColor.withValues(alpha: 0.9),
+                  fontSize: 12.5,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            )
+          else
+            Column(
             children: day.lecturas.map((l) {
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -293,7 +310,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
-                      color: textColor.withOpacity(0.12),
+                      color: textColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(

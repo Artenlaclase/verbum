@@ -237,7 +237,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                   ),
                   Text(
                     _activeRefText,
-                    style: TextStyle(fontSize: 11, color: textColor.withOpacity(0.7)),
+                    style: TextStyle(fontSize: 11, color: textColor.withValues(alpha: 0.7)),
                   ),
                 ],
               ),
@@ -266,7 +266,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
           if (!_controlsVisible)
             FloatingActionButton.small(
               heroTag: 'restoreControls',
-              backgroundColor: textColor.withOpacity(0.15),
+              backgroundColor: textColor.withValues(alpha: 0.15),
               foregroundColor: textColor,
               onPressed: () => setState(() => _controlsVisible = true),
               child: const Icon(Icons.fullscreen_exit_rounded),
@@ -314,7 +314,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                             Container(
                               width: 36,
                               height: 1,
-                              color: AppTheme.primaryGold.withOpacity(0.6),
+                              color: AppTheme.primaryGold.withValues(alpha: 0.6),
                             ),
                             const SizedBox(height: 12),
                             Text(
@@ -330,7 +330,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                             Container(
                               width: 36,
                               height: 1,
-                              color: AppTheme.primaryGold.withOpacity(0.6),
+                              color: AppTheme.primaryGold.withValues(alpha: 0.6),
                             ),
                           ],
                         ),

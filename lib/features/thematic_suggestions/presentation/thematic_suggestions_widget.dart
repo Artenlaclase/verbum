@@ -345,12 +345,12 @@ class _ThematicSuggestionsWidgetState
               color: isDark ? const Color(0xFF1E2024) : Colors.white,
               borderRadius: BorderRadius.circular(22),
               border: Border.all(
-                color: catColor.withOpacity(0.35),
+                color: catColor.withValues(alpha: 0.35),
                 width: 1.5,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: catColor.withOpacity(0.12),
+                  color: catColor.withValues(alpha: 0.12),
                   blurRadius: 18,
                   offset: const Offset(0, 6),
                 ),
@@ -369,7 +369,7 @@ class _ThematicSuggestionsWidgetState
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: catColor.withOpacity(0.14),
+                        color: catColor.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Row(
@@ -403,13 +403,13 @@ class _ThematicSuggestionsWidgetState
                         gradient: LinearGradient(
                           colors: [
                             catColor,
-                            catColor.withOpacity(0.85),
+                            catColor.withValues(alpha: 0.85),
                           ],
                         ),
                         borderRadius: BorderRadius.circular(20),
                         boxShadow: [
                           BoxShadow(
-                            color: catColor.withOpacity(0.3),
+                            color: catColor.withValues(alpha: 0.3),
                             blurRadius: 6,
                             offset: const Offset(0, 2),
                           ),

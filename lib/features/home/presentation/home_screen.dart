@@ -131,7 +131,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: AppTheme.primaryGold.withOpacity(0.18),
+                          color: AppTheme.primaryGold.withValues(alpha: 0.18),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: const Text(
@@ -150,7 +150,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       'Paz y bien, ${p.nombre}',
                       style: TextStyle(
                         fontSize: 13,
-                        color: theme.textTheme.bodyMedium?.color?.withOpacity(0.75),
+                        color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.75),
                       ),
                     ),
                     orElse: () => const Text('La Palabra de Dios para tu día a día', style: TextStyle(fontSize: 12, color: Colors.grey)),
@@ -266,7 +266,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         color: isDark ? const Color(0xFF1E2024) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.06),
+          color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       child: Column(
@@ -305,7 +305,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
               ),
             ),
           ),

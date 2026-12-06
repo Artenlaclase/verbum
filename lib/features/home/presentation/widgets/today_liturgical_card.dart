@@ -26,7 +26,7 @@ class TodayLiturgicalCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: cardColor.withOpacity(0.35),
+            color: cardColor.withValues(alpha: 0.35),
             blurRadius: 18,
             offset: const Offset(0, 8),
           ),
@@ -61,7 +61,7 @@ class TodayLiturgicalCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                         decoration: BoxDecoration(
-                          color: textColor.withOpacity(0.18),
+                          color: textColor.withValues(alpha: 0.18),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Row(
@@ -84,13 +84,13 @@ class TodayLiturgicalCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: textColor.withOpacity(0.14),
+                          color: textColor.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
                           'Ciclo ${day.cicloDominical} • Año ${day.cicloFerial}',
                           style: TextStyle(
-                            color: textColor.withOpacity(0.9),
+                            color: textColor.withValues(alpha: 0.9),
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
@@ -115,7 +115,7 @@ class TodayLiturgicalCard extends StatelessWidget {
                   Text(
                     'Color litúrgico: ${day.colorNombre[0].toUpperCase()}${day.colorNombre.substring(1)} (${day.rango})',
                     style: TextStyle(
-                      color: textColor.withOpacity(0.85),
+                      color: textColor.withValues(alpha: 0.85),
                       fontSize: 13,
                       fontStyle: FontStyle.italic,
                     ),
@@ -126,7 +126,7 @@ class TodayLiturgicalCard extends StatelessWidget {
                   Text(
                     'Lecturas del Día:',
                     style: TextStyle(
-                      color: textColor.withOpacity(0.95),
+                      color: textColor.withValues(alpha: 0.95),
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 0.5,
@@ -134,7 +134,24 @@ class TodayLiturgicalCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
 
-                  Wrap(
+                  if (day.lecturas.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: textColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'Leccionario oficial pendiente de carga para esta fecha. Explora la Biblia o la Guía Diaria.',
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.9),
+                          fontSize: 12,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    )
+                  else
+                    Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: day.lecturas.map((lectura) {
@@ -144,10 +161,10 @@ class TodayLiturgicalCard extends StatelessWidget {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                           decoration: BoxDecoration(
-                            color: textColor.withOpacity(0.15),
+                            color: textColor.withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color: textColor.withOpacity(0.25),
+                              color: textColor.withValues(alpha: 0.25),
                               width: 1,
                             ),
                           ),
@@ -183,7 +200,7 @@ class TodayLiturgicalCard extends StatelessWidget {
                       onPressed: onOpenCalendar,
                       style: TextButton.styleFrom(
                         foregroundColor: textColor,
-                        backgroundColor: textColor.withOpacity(0.12),
+                        backgroundColor: textColor.withValues(alpha: 0.12),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                       ),

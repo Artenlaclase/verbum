@@ -119,7 +119,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         decoration: BoxDecoration(
           color: theme.scaffoldBackgroundColor,
-          border: Border(top: BorderSide(color: Colors.grey.withOpacity(0.2))),
+          border: Border(top: BorderSide(color: Colors.grey.withValues(alpha: 0.2))),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,

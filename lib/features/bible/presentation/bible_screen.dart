@@ -106,7 +106,7 @@ class BibleScreen extends ConsumerWidget {
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                         side: BorderSide(
-                          color: isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.06),
+                          color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06),
                         ),
                       ),
                       child: ListTile(
@@ -114,7 +114,7 @@ class BibleScreen extends ConsumerWidget {
                           width: 44,
                           height: 44,
                           decoration: BoxDecoration(
-                            color: (isNT ? LiturgicalColors.dorado : LiturgicalColors.verde).withOpacity(0.12),
+                            color: (isNT ? LiturgicalColors.dorado : LiturgicalColors.verde).withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           alignment: Alignment.center,
@@ -135,7 +135,7 @@ class BibleScreen extends ConsumerWidget {
                           '${book.isAntiguoTestamento ? "Antiguo Testamento" : "Nuevo Testamento"} • ${book.totalCapitulos} capítulos',
                           style: TextStyle(
                             fontSize: 12,
-                            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.65),
+                            color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
                           ),
                         ),
                         trailing: const Icon(Icons.chevron_right_rounded),
@@ -162,7 +162,7 @@ class BibleScreen extends ConsumerWidget {
       label: Text(label),
       selected: isSelected,
       onSelected: (_) => onSelected(),
-      selectedColor: AppTheme.primaryGold.withOpacity(0.2),
+      selectedColor: AppTheme.primaryGold.withValues(alpha: 0.2),
       labelStyle: TextStyle(
         fontSize: 12,
         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -195,7 +195,7 @@ class BibleScreen extends ConsumerWidget {
                       width: 40,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: Colors.grey.withOpacity(0.4),
+                        color: Colors.grey.withValues(alpha: 0.4),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
@@ -271,10 +271,10 @@ class BibleScreen extends ConsumerWidget {
                           borderRadius: BorderRadius.circular(12),
                           child: Container(
                             decoration: BoxDecoration(
-                              color: AppTheme.primaryGold.withOpacity(0.08),
+                              color: AppTheme.primaryGold.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: AppTheme.primaryGold.withOpacity(0.2),
+                                color: AppTheme.primaryGold.withValues(alpha: 0.2),
                               ),
                             ),
                             alignment: Alignment.center,

@@ -121,7 +121,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                 return ChoiceChip(
                   label: Text(tag),
                   selected: isSelected,
-                  selectedColor: AppTheme.primaryGold.withOpacity(0.2),
+                  selectedColor: AppTheme.primaryGold.withValues(alpha: 0.2),
                   labelStyle: TextStyle(
                     fontSize: 12,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -147,7 +147,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.bookmark_border_rounded, size: 64, color: Colors.grey.withOpacity(0.4)),
+                        Icon(Icons.bookmark_border_rounded, size: 64, color: Colors.grey.withValues(alpha: 0.4)),
                         const SizedBox(height: 12),
                         Text(
                           selectedTag == 'Todos'
@@ -180,7 +180,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                       elevation: 1,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(color: cardBaseColor.withOpacity(0.35), width: 1.2),
+                        side: BorderSide(color: cardBaseColor.withValues(alpha: 0.35), width: 1.2),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
@@ -196,7 +196,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                                       decoration: BoxDecoration(
-                                        color: cardBaseColor.withOpacity(0.15),
+                                        color: cardBaseColor.withValues(alpha: 0.15),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: Text(
@@ -247,9 +247,12 @@ class SavedPassagesScreen extends ConsumerWidget {
                                       icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
                                       tooltip: 'Eliminar',
                                       onPressed: () async {
-                                        if (p.id != null) {
+                                        if (p.id != null || p.remoteId != null) {
                                           final repo = ref.read(profileRepositoryProvider);
-                                          await repo.deleteSavedPassage(p.id!);
+                                          await repo.deleteSavedPassage(
+                                            p.id ?? p.remoteId.hashCode,
+                                            remoteId: p.remoteId,
+                                          );
                                           ref.invalidate(savedPassagesProvider);
                                           ref.invalidate(readingStatsProvider);
                                         }
@@ -292,7 +295,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                                   'Nota: ${p.notas}',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
+                                    color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
                                   ),
                                 ),
                               ),

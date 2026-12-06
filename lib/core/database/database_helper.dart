@@ -43,6 +43,7 @@ class DatabaseHelper {
       path,
       version: DatabaseSchema.version,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
   }
 
@@ -52,6 +53,19 @@ class DatabaseHelper {
       batch.execute(sql);
     }
     await batch.commit(noResult: true);
+  }
+
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      for (final sql in DatabaseSchema.migrationV1ToV2) {
+        try {
+          await db.execute(sql);
+        } catch (e) {
+          // Tolerante si la columna ya existía en una instalación previa
+          debugPrint('DatabaseHelper migration v1->v2 notice: $e');
+        }
+      }
+    }
   }
 
   Future<void> close() async {

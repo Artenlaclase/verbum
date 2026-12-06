@@ -38,12 +38,12 @@ class ContinueReadingCard extends StatelessWidget {
           color: isDark ? const Color(0xFF23252A) : Colors.white,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: AppTheme.primaryGold.withOpacity(0.4),
+            color: AppTheme.primaryGold.withValues(alpha: 0.4),
             width: 1.5,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(isDark ? 0.25 : 0.05),
+              color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
               blurRadius: 14,
               offset: const Offset(0, 4),
             ),
@@ -56,10 +56,10 @@ class ContinueReadingCard extends StatelessWidget {
               width: 52,
               height: 52,
               decoration: BoxDecoration(
-                color: AppTheme.primaryGold.withOpacity(0.15),
+                color: AppTheme.primaryGold.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: AppTheme.primaryGold.withOpacity(0.3),
+                  color: AppTheme.primaryGold.withValues(alpha: 0.3),
                   width: 1,
                 ),
               ),
@@ -81,7 +81,7 @@ class ContinueReadingCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                         decoration: BoxDecoration(
-                          color: AppTheme.primaryGold.withOpacity(0.15),
+                          color: AppTheme.primaryGold.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: const Text(
@@ -100,7 +100,7 @@ class ContinueReadingCard extends StatelessWidget {
                           statusSubtitle,
                           style: TextStyle(
                             fontSize: 12,
-                            color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                            color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -121,7 +121,7 @@ class ContinueReadingCard extends StatelessWidget {
                     bookName,
                     style: TextStyle(
                       fontSize: 12,
-                      color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                      color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
                     ),
                   ),
                 ],
@@ -135,7 +135,7 @@ class ContinueReadingCard extends StatelessWidget {
                 icon: Icon(
                   Icons.restart_alt_rounded,
                   size: 20,
-                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.55),
+                  color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.55),
                 ),
               ),
               const SizedBox(width: 4),
@@ -145,7 +145,7 @@ class ContinueReadingCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: AppTheme.primaryGold.withOpacity(0.1),
+                color: AppTheme.primaryGold.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
               child: const Icon(

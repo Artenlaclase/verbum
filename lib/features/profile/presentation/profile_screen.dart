@@ -56,14 +56,14 @@ class ProfileScreen extends ConsumerWidget {
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       colors: [
-                        AppTheme.primaryGold.withOpacity(0.18),
-                        LiturgicalColors.verde.withOpacity(0.08),
+                        AppTheme.primaryGold.withValues(alpha: 0.18),
+                        LiturgicalColors.verde.withValues(alpha: 0.08),
                       ],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: AppTheme.primaryGold.withOpacity(0.3)),
+                    border: Border.all(color: AppTheme.primaryGold.withValues(alpha: 0.3)),
                   ),
                   child: Row(
                     children: [
@@ -75,7 +75,7 @@ class ProfileScreen extends ConsumerWidget {
                           width: 64,
                           height: 64,
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(isDark ? 0.1 : 0.8),
+                            color: Colors.white.withValues(alpha: isDark ? 0.1 : 0.8),
                             shape: BoxShape.circle,
                             border: Border.all(color: AppTheme.primaryGold, width: 2),
                           ),
@@ -107,14 +107,14 @@ class ProfileScreen extends ConsumerWidget {
                               'En Verbum desde ${profile.fechaCreacion.day}/${profile.fechaCreacion.month}/${profile.fechaCreacion.year}',
                               style: TextStyle(
                                 fontSize: 12,
-                                color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                                color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
                               ),
                             ),
                             const SizedBox(height: 4),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                               decoration: BoxDecoration(
-                                color: LiturgicalColors.verde.withOpacity(0.15),
+                                color: LiturgicalColors.verde.withValues(alpha: 0.15),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: const Text(
@@ -196,7 +196,7 @@ class ProfileScreen extends ConsumerWidget {
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
                 side: BorderSide(
-                  color: isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.06),
+                  color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06),
                 ),
               ),
               child: Column(
@@ -420,7 +420,7 @@ class ProfileScreen extends ConsumerWidget {
           color: isDark ? const Color(0xFF1E2024) : Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isDark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.05),
+            color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.05),
           ),
         ),
         child: Column(
@@ -471,7 +471,7 @@ class ProfileScreen extends ConsumerWidget {
                       width: 50,
                       height: 50,
                       decoration: BoxDecoration(
-                        color: Colors.grey.withOpacity(0.15),
+                        color: Colors.grey.withValues(alpha: 0.15),
                         shape: BoxShape.circle,
                       ),
                       alignment: Alignment.center,
@@ -585,7 +585,7 @@ class ProfileScreen extends ConsumerWidget {
                 height: 150,
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.grey.withOpacity(0.15),
+                  color: Colors.grey.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: SingleChildScrollView(

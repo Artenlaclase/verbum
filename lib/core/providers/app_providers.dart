@@ -10,6 +10,7 @@ import '../../features/profile/models/saved_passage.dart';
 import '../../features/profile/models/user_profile.dart';
 import '../../features/thematic_suggestions/data/thematic_suggestions_repository.dart';
 import '../../features/thematic_suggestions/models/thematic_suggestion.dart';
+import '../services/entitlement_service.dart';
 import 'auth_providers.dart';
 
 // Repositorios
@@ -21,10 +22,14 @@ final profileRepositoryProvider = Provider<ProfileRepository>((ref) {
   return ProfileRepository();
 });
 
-// Límites de «Camino Abierto» (versión gratuita) frente a «Custodio de la Palabra»
+final entitlementServiceProvider = Provider<EntitlementService>((ref) {
+  return EntitlementService.instance;
+});
+
+// Límites unificados de «Camino Abierto» (versión gratuita) frente a «Custodio de la Palabra»
 class VerbumPlanLimits {
   static const int maxFreePassages = 5;
-  static const int maxFreeAnnotations = 5;
+  static const int maxFreeAnnotations = 10;
 }
 
 // Proveedor del Perfil del usuario (se actualiza automáticamente al iniciar/cerrar sesión)
@@ -34,10 +39,18 @@ final userProfileProvider = FutureProvider<UserProfile>((ref) async {
   return repo.getProfile();
 });
 
-// Indica si el usuario pertenece a «Custodio de la Palabra» (versión completa / sostenimiento)
+// Permisos validados exclusivamente desde backend (users/{uid}/entitlements/current)
+final userEntitlementProvider = StreamProvider<UserEntitlement>((ref) {
+  final authUser = ref.watch(authStateProvider).asData?.value;
+  final service = ref.watch(entitlementServiceProvider);
+  return service.watchEntitlement(authUser?.uid);
+});
+
+// Indica si el usuario posee permisos activos de «Custodio de la Palabra» o «Comunidad Verbum»
+// Nunca depende de preferencias locales modificables por el usuario.
 final isCustodioProvider = Provider<bool>((ref) {
-  final profile = ref.watch(userProfileProvider).asData?.value;
-  return profile?.preferencias['esCustodio'] == true;
+  final entitlement = ref.watch(userEntitlementProvider).asData?.value;
+  return entitlement?.isCustodio ?? false;
 });
 
 // Proveedor de estadísticas del perfil (se actualiza automáticamente al iniciar/cerrar sesión)

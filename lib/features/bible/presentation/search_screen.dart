@@ -143,7 +143,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.search_rounded, size: 64, color: Colors.grey.withOpacity(0.4)),
+                            Icon(Icons.search_rounded, size: 64, color: Colors.grey.withValues(alpha: 0.4)),
                             const SizedBox(height: 12),
                             const Text(
                               'Escribe una palabra o cita bíblica',
@@ -217,7 +217,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(14),
                                   side: BorderSide(
-                                    color: isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.06),
+                                    color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06),
                                   ),
                                 ),
                                 child: InkWell(

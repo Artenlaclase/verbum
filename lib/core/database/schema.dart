@@ -2,7 +2,7 @@
 class DatabaseSchema {
   DatabaseSchema._();
 
-  static const int version = 1;
+  static const int version = 2;
   static const String databaseName = 'verbum_local.db';
 
   // DDL de Tablas Bíblicas (RVR09)
@@ -90,6 +90,7 @@ class DatabaseSchema {
   static const String createTablePasajesGuardados = '''
     CREATE TABLE IF NOT EXISTS pasajes_guardados (
       id INTEGER PRIMARY KEY,
+      remote_id TEXT,
       perfil_id INTEGER,
       titulo TEXT,
       referencia_inicio TEXT,
@@ -102,7 +103,9 @@ class DatabaseSchema {
       texto_snapshot TEXT,
       etiqueta TEXT,
       color TEXT,
-      fecha_guardado DATETIME
+      fecha_guardado DATETIME,
+      updated_at DATETIME,
+      deleted_at DATETIME
     );
   ''';
 
@@ -117,21 +120,40 @@ class DatabaseSchema {
   static const String createTableSubrayados = '''
     CREATE TABLE IF NOT EXISTS subrayados (
       id INTEGER PRIMARY KEY,
+      remote_id TEXT,
       perfil_id INTEGER,
       versiculo_id INTEGER,
       color TEXT,
-      fecha_creacion DATETIME
+      fecha_creacion DATETIME,
+      updated_at DATETIME,
+      deleted_at DATETIME
     );
   ''';
 
   static const String createTableNotas = '''
     CREATE TABLE IF NOT EXISTS notas (
       id INTEGER PRIMARY KEY,
+      remote_id TEXT,
       perfil_id INTEGER,
       versiculo_id INTEGER,
       contenido TEXT,
       fecha_creacion DATETIME,
-      fecha_modificacion DATETIME
+      fecha_modificacion DATETIME,
+      deleted_at DATETIME
+    );
+  ''';
+
+  static const String createTableSyncQueue = '''
+    CREATE TABLE IF NOT EXISTS sync_queue (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      retry_count INTEGER DEFAULT 0,
+      last_error TEXT,
+      created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL
     );
   ''';
 
@@ -190,5 +212,19 @@ class DatabaseSchema {
     createTableMarcadorLectura,
     createTableHistorialLectura,
     createIndexHistorialPerfil,
+    createTableSyncQueue,
+  ];
+
+  /// Sentencias de migración incremental v1 -> v2
+  static const List<String> migrationV1ToV2 = [
+    'ALTER TABLE pasajes_guardados ADD COLUMN remote_id TEXT;',
+    'ALTER TABLE pasajes_guardados ADD COLUMN updated_at DATETIME;',
+    'ALTER TABLE pasajes_guardados ADD COLUMN deleted_at DATETIME;',
+    'ALTER TABLE subrayados ADD COLUMN remote_id TEXT;',
+    'ALTER TABLE subrayados ADD COLUMN updated_at DATETIME;',
+    'ALTER TABLE subrayados ADD COLUMN deleted_at DATETIME;',
+    'ALTER TABLE notas ADD COLUMN remote_id TEXT;',
+    'ALTER TABLE notas ADD COLUMN deleted_at DATETIME;',
+    createTableSyncQueue,
   ];
 }

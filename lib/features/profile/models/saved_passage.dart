@@ -1,5 +1,6 @@
 class SavedPassage {
   final int? id;
+  final String? remoteId;
   final int perfilId;
   final String? titulo;
   final String referenciaInicio;
@@ -13,10 +14,12 @@ class SavedPassage {
   final String etiqueta; // Fe, Oración, Consuelo, Esperanza, Gratitud, Amor, etc.
   final String color; // Hex string e.g. '#6A2C8F', '#2E7D32', etc.
   final DateTime fechaGuardado;
+  final DateTime? updatedAt;
   final String? notas;
 
   const SavedPassage({
     this.id,
+    this.remoteId,
     this.perfilId = 1,
     this.titulo,
     required this.referenciaInicio,
@@ -30,8 +33,49 @@ class SavedPassage {
     this.etiqueta = 'Fe',
     this.color = '#C9A227',
     required this.fechaGuardado,
+    this.updatedAt,
     this.notas,
   });
+
+  SavedPassage copyWith({
+    int? id,
+    String? remoteId,
+    int? perfilId,
+    String? titulo,
+    String? referenciaInicio,
+    String? referenciaFin,
+    int? libroId,
+    int? capituloInicio,
+    int? versiculoInicio,
+    int? capituloFin,
+    int? versiculoFin,
+    String? textoSnapshot,
+    String? etiqueta,
+    String? color,
+    DateTime? fechaGuardado,
+    DateTime? updatedAt,
+    String? notas,
+  }) {
+    return SavedPassage(
+      id: id ?? this.id,
+      remoteId: remoteId ?? this.remoteId,
+      perfilId: perfilId ?? this.perfilId,
+      titulo: titulo ?? this.titulo,
+      referenciaInicio: referenciaInicio ?? this.referenciaInicio,
+      referenciaFin: referenciaFin ?? this.referenciaFin,
+      libroId: libroId ?? this.libroId,
+      capituloInicio: capituloInicio ?? this.capituloInicio,
+      versiculoInicio: versiculoInicio ?? this.versiculoInicio,
+      capituloFin: capituloFin ?? this.capituloFin,
+      versiculoFin: versiculoFin ?? this.versiculoFin,
+      textoSnapshot: textoSnapshot ?? this.textoSnapshot,
+      etiqueta: etiqueta ?? this.etiqueta,
+      color: color ?? this.color,
+      fechaGuardado: fechaGuardado ?? this.fechaGuardado,
+      updatedAt: updatedAt ?? this.updatedAt,
+      notas: notas ?? this.notas,
+    );
+  }
 
   String get referenciaCompleta {
     if (referenciaFin != null && referenciaFin!.isNotEmpty && referenciaFin != referenciaInicio) {
@@ -43,6 +87,7 @@ class SavedPassage {
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
+      if (remoteId != null) 'remote_id': remoteId,
       'perfil_id': perfilId,
       'titulo': titulo,
       'referencia_inicio': referenciaInicio,
@@ -56,12 +101,14 @@ class SavedPassage {
       'etiqueta': etiqueta,
       'color': color,
       'fecha_guardado': fechaGuardado.toIso8601String(),
+      if (updatedAt != null) 'updated_at': updatedAt!.toIso8601String(),
     };
   }
 
   factory SavedPassage.fromMap(Map<String, dynamic> map) {
     return SavedPassage(
       id: map['id'] as int?,
+      remoteId: map['remote_id'] as String?,
       perfilId: map['perfil_id'] as int? ?? 1,
       titulo: map['titulo'] as String?,
       referenciaInicio: map['referencia_inicio'] as String,
@@ -77,6 +124,9 @@ class SavedPassage {
       fechaGuardado: map['fecha_guardado'] != null
           ? DateTime.tryParse(map['fecha_guardado'] as String) ?? DateTime.now()
           : DateTime.now(),
+      updatedAt: map['updated_at'] != null
+          ? DateTime.tryParse(map['updated_at'] as String)
+          : null,
       notas: map['notas'] as String?,
     );
   }

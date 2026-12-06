@@ -4,14 +4,29 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../../core/database/database_helper.dart';
+import '../../../core/providers/app_providers.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/entitlement_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
+import '../../../core/services/sync_queue_service.dart';
+import '../../../core/utils/id_generator.dart';
 import '../../bible/data/bible_initial_data.dart';
 import '../models/bookmark.dart';
 import '../models/reading_history.dart';
 import '../models/saved_passage.dart';
 import '../models/user_annotation.dart';
 import '../models/user_profile.dart';
+
+/// Excepción lanzada cuando un usuario en Camino Abierto alcanza el límite gratuito.
+class PlanLimitExceededException implements Exception {
+  final String feature;
+  final int limit;
+  const PlanLimitExceededException({required this.feature, required this.limit});
+
+  @override
+  String toString() =>
+      'Has alcanzado el límite de Camino Abierto ($limit $feature).';
+}
 
 class ProfileRepository {
   final DatabaseHelper _dbHelper;
@@ -34,6 +49,8 @@ class ProfileRepository {
       await prefs.remove('verbum_history');
       await prefs.remove('verbum_highlights');
       await prefs.remove('verbum_notes');
+      await SyncQueueService.instance.clear();
+      await _firestore.clearTombstones();
 
       final db = await _dbHelper.database;
       if (db != null) {
@@ -232,35 +249,85 @@ class ProfileRepository {
   Future<int> savePassage(SavedPassage passage) async {
     if (!_isAuthenticated) return -1;
 
+    // Validación de límite en repositorio (no solo visual)
+    final entitlement = await EntitlementService.instance.getCurrentEntitlement();
+    if (!entitlement.isCustodio) {
+      final existing = await getSavedPassages();
+      if (existing.length >= VerbumPlanLimits.maxFreePassages) {
+        throw const PlanLimitExceededException(
+          feature: 'pasajes guardados',
+          limit: VerbumPlanLimits.maxFreePassages,
+        );
+      }
+    }
+
+    final now = DateTime.now();
+    final remoteId = (passage.remoteId != null && passage.remoteId!.isNotEmpty)
+        ? passage.remoteId!
+        : IdGenerator.uuidV4();
+    int id = passage.id ?? now.millisecondsSinceEpoch;
+
+    var enriched = passage.copyWith(
+      id: id,
+      remoteId: remoteId,
+      updatedAt: now,
+    );
+
     final db = await _dbHelper.database;
-    int id = DateTime.now().millisecondsSinceEpoch;
     if (db != null) {
       try {
         id = await db.insert(
           'pasajes_guardados',
-          passage.toMap(),
+          enriched.toMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
-      } catch (_) {}
+        enriched = enriched.copyWith(id: id);
+      } catch (e) {
+        debugPrint('ProfileRepository savePassage SQLite warning: $e');
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
     final listJson = prefs.getStringList('verbum_saved_passages') ?? [];
-    listJson.insert(0, jsonEncode(passage.toMap()));
+    listJson.removeWhere((str) {
+      try {
+        final m = jsonDecode(str) as Map<String, dynamic>;
+        return m['remote_id'] == remoteId || m['id'] == id;
+      } catch (_) {
+        return false;
+      }
+    });
+    listJson.insert(0, jsonEncode(enriched.toMap()));
     await prefs.setStringList('verbum_saved_passages', listJson);
 
-    unawaited(_firestore.savePassage(passage));
+    unawaited(_firestore.savePassage(enriched));
     return id;
   }
 
-  Future<void> deleteSavedPassage(int id) async {
+  Future<void> deleteSavedPassage(int id, {String? remoteId}) async {
     if (!_isAuthenticated) return;
+
+    String? resolvedRemoteId = remoteId;
 
     final db = await _dbHelper.database;
     if (db != null) {
       try {
+        if (resolvedRemoteId == null || resolvedRemoteId.isEmpty) {
+          final rows = await db.query(
+            'pasajes_guardados',
+            columns: ['remote_id'],
+            where: 'id = ?',
+            whereArgs: [id],
+            limit: 1,
+          );
+          if (rows.isNotEmpty) {
+            resolvedRemoteId = rows.first['remote_id'] as String?;
+          }
+        }
         await db.delete('pasajes_guardados', where: 'id = ?', whereArgs: [id]);
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ProfileRepository deleteSavedPassage SQLite warning: $e');
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -268,12 +335,24 @@ class ProfileRepository {
     listJson.removeWhere((str) {
       try {
         final map = jsonDecode(str) as Map<String, dynamic>;
-        return map['id'] == id;
+        final matchesId = map['id'] == id;
+        final matchesRemote =
+            resolvedRemoteId != null && map['remote_id'] == resolvedRemoteId;
+        if (matchesId &&
+            (resolvedRemoteId == null || resolvedRemoteId!.isEmpty)) {
+          resolvedRemoteId = map['remote_id'] as String?;
+        }
+        return matchesId || matchesRemote;
       } catch (_) {
         return false;
       }
     });
     await prefs.setStringList('verbum_saved_passages', listJson);
+
+    // Borrado remoto + tombstone local para impedir que reaparezca al sincronizar
+    if (resolvedRemoteId != null && resolvedRemoteId!.isNotEmpty) {
+      await _firestore.deletePassage(resolvedRemoteId!);
+    }
   }
 
   // ==================== HISTORIAL Y ESTADÍSTICAS (REQUIERE SESIÓN) ====================
@@ -361,30 +440,83 @@ class ProfileRepository {
     final cloudAnnotations = await _firestore.getAnnotationsCount();
 
     return {
-      'rachaDias': history.isNotEmpty ? 1 : 0,
+      'rachaDias': calculateReadingStreak(history),
       'capitulosLeidos': uniqueChapters.length,
       'pasajesGuardados': passages.length,
       'anotaciones': cloudAnnotations > localAnnotations ? cloudAnnotations : localAnnotations,
     };
   }
 
+  /// Calcula la racha real de días consecutivos con lectura registrada.
+  static int calculateReadingStreak(List<ReadingHistory> history, {DateTime? referenceNow}) {
+    if (history.isEmpty) return 0;
+
+    final uniqueDays = <DateTime>{};
+    for (final h in history) {
+      uniqueDays.add(DateTime(h.fecha.year, h.fecha.month, h.fecha.day));
+    }
+
+    final sortedDays = uniqueDays.toList()..sort((a, b) => b.compareTo(a));
+    final now = referenceNow ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+
+    // La racha sigue vigente si se leyó hoy o ayer
+    if (sortedDays.first != today && sortedDays.first != yesterday) {
+      return 0;
+    }
+
+    int streak = 1;
+    DateTime expected = sortedDays.first.subtract(const Duration(days: 1));
+    for (int i = 1; i < sortedDays.length; i++) {
+      if (sortedDays[i] == expected) {
+        streak++;
+        expected = expected.subtract(const Duration(days: 1));
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
   // ==================== SUBRAYADOS Y NOTAS (REQUIERE SESIÓN) ====================
+
+  Future<void> _enforceAnnotationLimit() async {
+    final entitlement = await EntitlementService.instance.getCurrentEntitlement();
+    if (entitlement.isCustodio) return;
+
+    final stats = await getReadingStats();
+    final current = (stats['anotaciones'] as int?) ?? 0;
+    if (current >= VerbumPlanLimits.maxFreeAnnotations) {
+      throw const PlanLimitExceededException(
+        feature: 'notas y subrayados',
+        limit: VerbumPlanLimits.maxFreeAnnotations,
+      );
+    }
+  }
 
   Future<void> addHighlight(int versiculoId, String color) async {
     if (!_isAuthenticated) return;
+    await _enforceAnnotationLimit();
 
+    final nowIso = DateTime.now().toIso8601String();
+    final remoteId = IdGenerator.uuidV4();
     final hlMap = {
+      'remote_id': remoteId,
       'perfil_id': 1,
       'versiculo_id': versiculoId,
       'color': color,
-      'fecha_creacion': DateTime.now().toIso8601String(),
+      'fecha_creacion': nowIso,
+      'updated_at': nowIso,
     };
 
     final db = await _dbHelper.database;
     if (db != null) {
       try {
         await db.insert('subrayados', hlMap, conflictAlgorithm: ConflictAlgorithm.replace);
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ProfileRepository addHighlight SQLite warning: $e');
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -411,27 +543,50 @@ class ProfileRepository {
         if (maps.isNotEmpty) {
           return maps.map((m) => UserHighlight.fromMap(m)).toList();
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
+      }
     }
-    return [];
+
+    // Soporte Web / fallback sin SQLite: consultar Firestore y SharedPreferences
+    try {
+      final cloud = await _firestore.getHighlights(libroId: libroId, capitulo: capitulo);
+      if (cloud.isNotEmpty) return cloud;
+    } catch (e) {
+      debugPrint('ProfileRepository getHighlightsForChapter cloud warning: $e');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList('verbum_highlights') ?? [];
+    final encodedPrefix = libroId * 1000000 + capitulo * 1000;
+    return list
+        .map((s) => UserHighlight.fromMap(jsonDecode(s) as Map<String, dynamic>))
+        .where((h) => h.versiculoId >= encodedPrefix && h.versiculoId < encodedPrefix + 1000)
+        .toList();
   }
 
   Future<void> addNote(int versiculoId, String contenido) async {
     if (!_isAuthenticated) return;
+    await _enforceAnnotationLimit();
 
+    final nowIso = DateTime.now().toIso8601String();
+    final remoteId = IdGenerator.uuidV4();
     final noteMap = {
+      'remote_id': remoteId,
       'perfil_id': 1,
       'versiculo_id': versiculoId,
       'contenido': contenido,
-      'fecha_creacion': DateTime.now().toIso8601String(),
-      'fecha_modificacion': DateTime.now().toIso8601String(),
+      'fecha_creacion': nowIso,
+      'fecha_modificacion': nowIso,
     };
 
     final db = await _dbHelper.database;
     if (db != null) {
       try {
         await db.insert('notas', noteMap, conflictAlgorithm: ConflictAlgorithm.replace);
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ProfileRepository addNote SQLite warning: $e');
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -459,9 +614,26 @@ class ProfileRepository {
         if (maps.isNotEmpty) {
           return maps.map((m) => UserNote.fromMap(m)).toList();
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ProfileRepository getAllNotes SQLite warning: $e');
+      }
     }
-    return [];
+
+    // Soporte Web / fallback sin SQLite: consultar Firestore y SharedPreferences
+    try {
+      final cloudNotes = await _firestore.getNotes();
+      if (cloudNotes.isNotEmpty) return cloudNotes;
+    } catch (e) {
+      debugPrint('ProfileRepository getAllNotes cloud warning: $e');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList('verbum_notes') ?? [];
+    final localNotes = list
+        .map((s) => UserNote.fromMap(jsonDecode(s) as Map<String, dynamic>))
+        .toList();
+    localNotes.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+    return localNotes;
   }
 
   // ==================== EXPORTACIÓN / IMPORTACIÓN JSON ====================
@@ -489,7 +661,17 @@ class ProfileRepository {
     try {
       final data = jsonDecode(jsonString) as Map<String, dynamic>;
       if (data['perfil'] != null) {
-        final profile = UserProfile.fromMap(data['perfil'] as Map<String, dynamic>);
+        final profileMap = Map<String, dynamic>.from(data['perfil'] as Map);
+        if (profileMap['preferencias'] is Map) {
+          final cleanPrefs =
+              Map<String, dynamic>.from(profileMap['preferencias'] as Map);
+          cleanPrefs.remove('esCustodio');
+          cleanPrefs.remove('custodio');
+          cleanPrefs.remove('tier');
+          cleanPrefs.remove('role');
+          profileMap['preferencias'] = cleanPrefs;
+        }
+        final profile = UserProfile.fromMap(profileMap);
         await updateProfile(profile);
       }
       if (data['marcador'] != null) {
@@ -502,7 +684,8 @@ class ProfileRepository {
         }
       }
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('ProfileRepository importBackupJson error: $e');
       return false;
     }
   }

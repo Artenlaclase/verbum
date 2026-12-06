@@ -8,23 +8,149 @@ import '../../features/profile/models/saved_passage.dart';
 import '../../features/profile/models/user_annotation.dart';
 import '../../features/profile/models/user_profile.dart';
 import '../../features/bible/data/bible_initial_data.dart';
+import '../utils/id_generator.dart';
 import 'auth_service.dart';
+import 'sync_queue_service.dart';
 
-/// Servicio de sincronización con Firestore.
-/// Cada usuario tiene su propia colección: users/{uid}/...
+/// Servicio de sincronización offline-first con Cloud Firestore.
+/// Cada usuario posee su propio árbol: users/{uid}/...
+/// - Usa identificadores únicos (UUID / deterministas) para prevenir duplicados.
+/// - Encola operaciones fallidas en SyncQueueService para reintentos controlados.
+/// - Mantiene tombstones locales para que registros eliminados no reaparezcan.
 class FirestoreSyncService {
   static final FirestoreSyncService instance = FirestoreSyncService._();
   FirestoreSyncService._();
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final SyncQueueService _queue = SyncQueueService.instance;
 
-  static const Duration _timeout = Duration(seconds: 4);
+  static const Duration _timeout = Duration(seconds: 10);
+  static const String _deletedPassagesKey = 'verbum_deleted_passages_v2';
 
   String? get _uid => AuthService.instance.uid;
   bool get _hasUser => _uid != null;
 
   DocumentReference<Map<String, dynamic>> _userDoc() =>
       _db.collection('users').doc(_uid!);
+
+  /// Limpia claves reservadas de permisos que nunca deben escribirse desde cliente.
+  Map<String, dynamic> _sanitizeProfilePreferences(Map<String, dynamic> prefs) {
+    final clean = Map<String, dynamic>.from(prefs);
+    clean.remove('esCustodio');
+    clean.remove('custodio');
+    clean.remove('tier');
+    clean.remove('role');
+    return clean;
+  }
+
+  Future<Set<String>> _getDeletedPassageIds() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getStringList(_deletedPassagesKey) ?? []).toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> markPassageDeletedLocally(String docId) async {
+    if (docId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final set = (prefs.getStringList(_deletedPassagesKey) ?? []).toSet();
+    set.add(docId);
+    await prefs.setStringList(_deletedPassagesKey, set.toList());
+  }
+
+  Future<void> clearTombstones() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_deletedPassagesKey);
+  }
+
+  // ==================== COLA OFFLINE / REINTENTOS ====================
+
+  Future<int> flushPendingOperations() async {
+    if (!_hasUser) return 0;
+    return _queue.flush((op) async {
+      switch (op.entityType) {
+        case 'profile':
+          await _writeProfileRemote(op.payload);
+          break;
+        case 'bookmark':
+          await _userDoc()
+              .collection('data')
+              .doc('bookmark')
+              .set(op.payload, SetOptions(merge: true))
+              .timeout(_timeout);
+          break;
+        case 'passage':
+          if (op.operation == 'delete') {
+            await _userDoc()
+                .collection('passages')
+                .doc(op.entityId)
+                .delete()
+                .timeout(_timeout);
+          } else {
+            await _userDoc()
+                .collection('passages')
+                .doc(op.entityId)
+                .set(op.payload, SetOptions(merge: true))
+                .timeout(_timeout);
+          }
+          break;
+        case 'history':
+          await _userDoc()
+              .collection('history')
+              .doc(op.entityId)
+              .set(op.payload, SetOptions(merge: true))
+              .timeout(_timeout);
+          break;
+        case 'highlight':
+          await _userDoc()
+              .collection('highlights')
+              .doc(op.entityId)
+              .set(op.payload, SetOptions(merge: true))
+              .timeout(_timeout);
+          break;
+        case 'note':
+          await _userDoc()
+              .collection('notes')
+              .doc(op.entityId)
+              .set(op.payload, SetOptions(merge: true))
+              .timeout(_timeout);
+          break;
+      }
+    });
+  }
+
+  Future<void> _writeProfileRemote(Map<String, dynamic> profileData) async {
+    final user = AuthService.instance.currentUser;
+    final email = user?.email;
+    final nowIso = DateTime.now().toIso8601String();
+
+    await _userDoc().set(
+      {
+        'uid': _uid,
+        if (email != null) 'email': email,
+        'nombre': profileData['nombre'],
+        'avatar': profileData['avatar'],
+        'ultima_sincronizacion': nowIso,
+      },
+      SetOptions(merge: true),
+    ).timeout(_timeout);
+
+    await _userDoc()
+        .collection('data')
+        .doc('profile')
+        .set(
+          {
+            ...profileData,
+            if (email != null) 'email': email,
+            'uid': _uid,
+            'ultima_sincronizacion': nowIso,
+          },
+          SetOptions(merge: true),
+        )
+        .timeout(_timeout);
+  }
 
   // ==================== PERFIL ====================
 
@@ -37,7 +163,13 @@ class FirestoreSyncService {
           .get()
           .timeout(_timeout);
       if (doc.exists && doc.data() != null) {
-        return UserProfile.fromMap(doc.data()!);
+        final raw = Map<String, dynamic>.from(doc.data()!);
+        if (raw['preferencias'] is Map) {
+          raw['preferencias'] = _sanitizeProfilePreferences(
+            Map<String, dynamic>.from(raw['preferencias'] as Map),
+          );
+        }
+        return UserProfile.fromMap(raw);
       }
     } catch (e) {
       debugPrint('FirestoreSyncService getProfile: $e');
@@ -47,40 +179,21 @@ class FirestoreSyncService {
 
   Future<void> saveProfile(UserProfile profile) async {
     if (!_hasUser) return;
+    final cleanProfile = profile.copyWith(
+      preferencias: _sanitizeProfilePreferences(profile.preferencias),
+    );
+    final payload = cleanProfile.toMap();
     try {
-      final user = AuthService.instance.currentUser;
-      final email = user?.email;
-      final nowIso = DateTime.now().toIso8601String();
-
-      // Guardar metadatos visibles directamente en el documento raíz users/{uid}
-      await _userDoc().set(
-        {
-          'uid': _uid,
-          if (email != null) 'email': email,
-          'nombre': profile.nombre,
-          'avatar': profile.avatar,
-          'ultima_sincronizacion': nowIso,
-        },
-        SetOptions(merge: true),
-      ).timeout(_timeout);
-
-      // Guardar el perfil completo en users/{uid}/data/profile
-      final profileData = {
-        ...profile.toMap(),
-        if (email != null) 'email': email,
-        'uid': _uid,
-        'ultima_sincronizacion': nowIso,
-      };
-      await _userDoc()
-          .collection('data')
-          .doc('profile')
-          .set(
-            profileData,
-            SetOptions(merge: true),
-          )
-          .timeout(_timeout);
+      await _writeProfileRemote(payload);
     } catch (e) {
-      debugPrint('FirestoreSyncService saveProfile: $e');
+      debugPrint('FirestoreSyncService saveProfile enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'profile',
+        entityId: 'profile',
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
     }
   }
 
@@ -115,17 +228,22 @@ class FirestoreSyncService {
 
   Future<void> saveBookmark(Bookmark bookmark) async {
     if (!_hasUser) return;
+    final payload = bookmark.toMap();
     try {
       await _userDoc()
           .collection('data')
           .doc('bookmark')
-          .set(
-            bookmark.toMap(),
-            SetOptions(merge: true),
-          )
+          .set(payload, SetOptions(merge: true))
           .timeout(_timeout);
     } catch (e) {
-      debugPrint('FirestoreSyncService saveBookmark: $e');
+      debugPrint('FirestoreSyncService saveBookmark enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'bookmark',
+        entityId: 'bookmark',
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
     }
   }
 
@@ -134,20 +252,29 @@ class FirestoreSyncService {
   Future<List<SavedPassage>> getSavedPassages({String? etiqueta}) async {
     if (!_hasUser) return [];
     try {
-      Query<Map<String, dynamic>> query = _userDoc()
-          .collection('passages')
-          .orderBy('fecha_guardado', descending: true);
+      // Intentar vaciar eliminaciones/cambios pendientes antes de leer
+      await flushPendingOperations();
+      final deletedIds = await _getDeletedPassageIds();
+
+      Query<Map<String, dynamic>> query = _userDoc().collection('passages');
 
       if (etiqueta != null && etiqueta != 'Todos') {
         query = query.where('etiqueta', isEqualTo: etiqueta);
+      } else {
+        query = query.orderBy('fecha_guardado', descending: true);
       }
 
       final snap = await query.get().timeout(_timeout);
-      return snap.docs.map((d) {
-        final data = d.data();
-        data['id'] = int.tryParse(d.id) ?? d.id.hashCode;
-        return SavedPassage.fromMap(data);
-      }).toList();
+      final list = <SavedPassage>[];
+      for (final d in snap.docs) {
+        if (deletedIds.contains(d.id)) continue;
+        final data = Map<String, dynamic>.from(d.data());
+        data['remote_id'] = d.id;
+        data['id'] = (data['id'] as int?) ?? int.tryParse(d.id) ?? d.id.hashCode;
+        list.add(SavedPassage.fromMap(data));
+      }
+      list.sort((a, b) => b.fechaGuardado.compareTo(a.fechaGuardado));
+      return list;
     } catch (e) {
       debugPrint('FirestoreSyncService getSavedPassages: $e');
     }
@@ -156,20 +283,42 @@ class FirestoreSyncService {
 
   Future<String> savePassage(SavedPassage passage) async {
     if (!_hasUser) return '';
+    final docId = (passage.remoteId != null && passage.remoteId!.isNotEmpty)
+        ? passage.remoteId!
+        : IdGenerator.deterministicId(
+            'psg',
+            '${passage.libroId}|${passage.capituloInicio}|${passage.versiculoInicio}|${passage.fechaGuardado.toIso8601String()}',
+          );
+
+    final payload = {
+      ...passage.copyWith(remoteId: docId, updatedAt: DateTime.now()).toMap(),
+      'remote_id': docId,
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+
     try {
-      final docRef = await _userDoc()
+      await _userDoc()
           .collection('passages')
-          .add(passage.toMap())
+          .doc(docId)
+          .set(payload, SetOptions(merge: true))
           .timeout(_timeout);
-      return docRef.id;
+      return docId;
     } catch (e) {
-      debugPrint('FirestoreSyncService savePassage: $e');
+      debugPrint('FirestoreSyncService savePassage enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'passage',
+        entityId: docId,
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
+      return docId;
     }
-    return '';
   }
 
   Future<void> deletePassage(String docId) async {
-    if (!_hasUser) return;
+    if (!_hasUser || docId.isEmpty) return;
+    await markPassageDeletedLocally(docId);
     try {
       await _userDoc()
           .collection('passages')
@@ -177,7 +326,14 @@ class FirestoreSyncService {
           .delete()
           .timeout(_timeout);
     } catch (e) {
-      debugPrint('FirestoreSyncService deletePassage: $e');
+      debugPrint('FirestoreSyncService deletePassage enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'passage',
+        entityId: docId,
+        operation: 'delete',
+        payload: {'remote_id': docId},
+        errorMessage: e.toString(),
+      );
     }
   }
 
@@ -185,9 +341,16 @@ class FirestoreSyncService {
 
   Future<void> logReading(Map<String, dynamic> logMap) async {
     if (!_hasUser) return;
+    final docId = (logMap['remote_id'] as String?) ??
+        IdGenerator.deterministicId(
+          'hist',
+          '${logMap['libro_id']}|${logMap['capitulo']}|${logMap['fecha']}',
+        );
+    final payload = {...logMap, 'remote_id': docId};
+
     try {
       final col = _userDoc().collection('history');
-      await col.add(logMap).timeout(_timeout);
+      await col.doc(docId).set(payload, SetOptions(merge: true)).timeout(_timeout);
 
       // Mantener máximo 50 registros
       final allDocs = await col
@@ -201,7 +364,14 @@ class FirestoreSyncService {
         }
       }
     } catch (e) {
-      debugPrint('FirestoreSyncService logReading: $e');
+      debugPrint('FirestoreSyncService logReading enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'history',
+        entityId: docId,
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
     }
   }
 
@@ -232,23 +402,120 @@ class FirestoreSyncService {
 
   // ==================== SUBRAYADOS ====================
 
-  Future<void> addHighlight(Map<String, dynamic> hlMap) async {
-    if (!_hasUser) return;
+  Future<String> addHighlight(Map<String, dynamic> hlMap) async {
+    if (!_hasUser) return '';
+    final docId = (hlMap['remote_id'] as String?) ??
+        IdGenerator.deterministicId(
+          'hl',
+          '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
+        );
+    final payload = {
+      ...hlMap,
+      'remote_id': docId,
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+
     try {
-      await _userDoc().collection('highlights').add(hlMap).timeout(_timeout);
+      await _userDoc()
+          .collection('highlights')
+          .doc(docId)
+          .set(payload, SetOptions(merge: true))
+          .timeout(_timeout);
+      return docId;
     } catch (e) {
-      debugPrint('FirestoreSyncService addHighlight: $e');
+      debugPrint('FirestoreSyncService addHighlight enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'highlight',
+        entityId: docId,
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
+      return docId;
+    }
+  }
+
+  Future<List<UserHighlight>> getHighlights({int? libroId, int? capitulo}) async {
+    if (!_hasUser) return [];
+    try {
+      final snap = await _userDoc()
+          .collection('highlights')
+          .get()
+          .timeout(_timeout);
+      final list = snap.docs.map((d) {
+        final data = Map<String, dynamic>.from(d.data());
+        data['id'] = (data['id'] as int?) ?? d.id.hashCode;
+        return UserHighlight.fromMap(data);
+      }).toList();
+
+      if (libroId != null && capitulo != null) {
+        return list.where((h) {
+          final vId = h.versiculoId;
+          // Soporta ID compuesto (libroId * 1000000 + capitulo * 1000 + numero) o filtro por referencia
+          final encodedPrefix = libroId * 1000000 + capitulo * 1000;
+          if (vId >= encodedPrefix && vId < encodedPrefix + 1000) return true;
+          return h.referencia != null && h.referencia!.contains(' $capitulo:');
+        }).toList();
+      }
+      return list;
+    } catch (e) {
+      debugPrint('FirestoreSyncService getHighlights: $e');
+      return [];
     }
   }
 
   // ==================== NOTAS ====================
 
-  Future<void> addNote(Map<String, dynamic> noteMap) async {
-    if (!_hasUser) return;
+  Future<String> addNote(Map<String, dynamic> noteMap) async {
+    if (!_hasUser) return '';
+    final docId = (noteMap['remote_id'] as String?) ??
+        IdGenerator.deterministicId(
+          'note',
+          '${noteMap['versiculo_id']}|${noteMap['contenido']}|${noteMap['fecha_creacion']}',
+        );
+    final payload = {
+      ...noteMap,
+      'remote_id': docId,
+      'fecha_modificacion': DateTime.now().toIso8601String(),
+    };
+
     try {
-      await _userDoc().collection('notes').add(noteMap).timeout(_timeout);
+      await _userDoc()
+          .collection('notes')
+          .doc(docId)
+          .set(payload, SetOptions(merge: true))
+          .timeout(_timeout);
+      return docId;
     } catch (e) {
-      debugPrint('FirestoreSyncService addNote: $e');
+      debugPrint('FirestoreSyncService addNote enqueued: $e');
+      await _queue.enqueue(
+        entityType: 'note',
+        entityId: docId,
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
+      return docId;
+    }
+  }
+
+  Future<List<UserNote>> getNotes() async {
+    if (!_hasUser) return [];
+    try {
+      final snap = await _userDoc()
+          .collection('notes')
+          .get()
+          .timeout(_timeout);
+      final list = snap.docs.map((d) {
+        final data = Map<String, dynamic>.from(d.data());
+        data['id'] = (data['id'] as int?) ?? d.id.hashCode;
+        return UserNote.fromMap(data);
+      }).toList();
+      list.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+      return list;
+    } catch (e) {
+      debugPrint('FirestoreSyncService getNotes: $e');
+      return [];
     }
   }
 
@@ -266,8 +533,6 @@ class FirestoreSyncService {
 
   // ==================== INTERESADOS EN «CUSTODIO DE LA PALABRA» ====================
 
-  /// Registra el correo y datos de la sesión que hizo clic en «Unirme como Custodio de la Palabra»
-  /// para poder contactarlos cuando la función esté habilitada.
   Future<void> registerCustodioInterest({
     String? emailOverride,
     String? nombreOverride,
@@ -287,12 +552,10 @@ class FirestoreSyncService {
 
     if (_hasUser) {
       try {
-        // 1. Guardar directamente en el documento raíz users/{uid} (cubierto por las reglas actuales)
         await _userDoc()
             .set(payload, SetOptions(merge: true))
             .timeout(_timeout);
 
-        // 2. Guardar detalle en users/{uid}/data/custodio_waitlist
         await _userDoc()
             .collection('data')
             .doc('custodio_waitlist')
@@ -304,27 +567,38 @@ class FirestoreSyncService {
     }
 
     try {
-      // 3. Guardar también en colección general custodio_interesados (si las reglas lo permiten)
       final docId = _uid ?? email.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
       await _db
           .collection('custodio_interesados')
           .doc(docId)
           .set(payload, SetOptions(merge: true))
           .timeout(_timeout);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('FirestoreSyncService registerCustodioInterest waitlist: $e');
+    }
   }
 
-  // ==================== MIGRACIÓN LOCAL → FIRESTORE ====================
+  // ==================== MIGRACIÓN LOCAL → FIRESTORE (IDEMPOTENTE) ====================
 
-  /// Migra todos los datos locales (SharedPreferences) a Firestore.
-  /// Se llama al primer login exitoso.
+  /// Migra datos locales (SharedPreferences) a Firestore de forma estrictamente idempotente.
+  /// Usa IDs deterministas con `.doc(id).set(..., merge: true)` y bandera por usuario
+  /// para garantizar que ejecuciones repetidas jamás dupliquen información.
   Future<void> migrateLocalToFirestore() async {
     if (!_hasUser) return;
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
+    final uid = _uid!;
+    final migrationFlagKey = 'verbum_migrated_v2_$uid';
 
-      // 1. Perfil y metadatos de cuenta (email, uid)
+    try {
+      // Primero procesar cualquier operación pendiente en cola offline
+      await flushPendingOperations();
+
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(migrationFlagKey) == true) {
+        return;
+      }
+
+      // 1. Perfil y metadatos de cuenta
       final profileJson = prefs.getString('verbum_profile');
       if (profileJson != null) {
         try {
@@ -332,7 +606,9 @@ class FirestoreSyncService {
           final profile = UserProfile.fromMap(map);
           final existing = await getProfile();
           await saveProfile(existing ?? profile);
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore profile error: $e');
+        }
       } else {
         final existing = await getProfile();
         if (existing != null) {
@@ -350,61 +626,65 @@ class FirestoreSyncService {
           if (existing == null) {
             await saveBookmark(bookmark);
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore bookmark error: $e');
+        }
       }
 
-      // 3. Pasajes guardados
+      // 3. Pasajes guardados (ID determinista + respeto de tombstones)
+      final deletedIds = await _getDeletedPassageIds();
       final passagesList = prefs.getStringList('verbum_saved_passages') ?? [];
-      if (passagesList.isNotEmpty) {
-        final existingPassages = await getSavedPassages();
-        if (existingPassages.isEmpty) {
-          for (final pStr in passagesList) {
-            try {
-              final map = jsonDecode(pStr) as Map<String, dynamic>;
-              final passage = SavedPassage.fromMap(map);
-              await savePassage(passage);
-            } catch (_) {}
-          }
+      for (final pStr in passagesList) {
+        try {
+          final map = jsonDecode(pStr) as Map<String, dynamic>;
+          final passage = SavedPassage.fromMap(map);
+          final remoteId = passage.remoteId ??
+              IdGenerator.deterministicId(
+                'psg',
+                '${passage.libroId}|${passage.capituloInicio}|${passage.versiculoInicio}|${passage.fechaGuardado.toIso8601String()}',
+              );
+          if (deletedIds.contains(remoteId)) continue;
+          await savePassage(passage.copyWith(remoteId: remoteId));
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore passage error: $e');
         }
       }
 
-      // 4. Historial
+      // 4. Historial (ID determinista)
       final historyList = prefs.getStringList('verbum_history') ?? [];
-      if (historyList.isNotEmpty) {
-        final existingHistory = await getReadingHistory();
-        if (existingHistory.isEmpty) {
-          for (final hStr in historyList) {
-            try {
-              final map = jsonDecode(hStr) as Map<String, dynamic>;
-              await logReading(map);
-            } catch (_) {}
-          }
+      for (final hStr in historyList) {
+        try {
+          final map = jsonDecode(hStr) as Map<String, dynamic>;
+          await logReading(map);
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore history error: $e');
         }
       }
 
-      // 5. Subrayados
+      // 5. Subrayados (ID determinista — sin duplicados)
       final hlList = prefs.getStringList('verbum_highlights') ?? [];
-      if (hlList.isNotEmpty) {
-        for (final hlStr in hlList) {
-          try {
-            final map = jsonDecode(hlStr) as Map<String, dynamic>;
-            await addHighlight(map);
-          } catch (_) {}
+      for (final hlStr in hlList) {
+        try {
+          final map = jsonDecode(hlStr) as Map<String, dynamic>;
+          await addHighlight(map);
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore highlight error: $e');
         }
       }
 
-      // 6. Notas
+      // 6. Notas (ID determinista — sin duplicados)
       final notesList = prefs.getStringList('verbum_notes') ?? [];
-      if (notesList.isNotEmpty) {
-        for (final nStr in notesList) {
-          try {
-            final map = jsonDecode(nStr) as Map<String, dynamic>;
-            await addNote(map);
-          } catch (_) {}
+      for (final nStr in notesList) {
+        try {
+          final map = jsonDecode(nStr) as Map<String, dynamic>;
+          await addNote(map);
+        } catch (e) {
+          debugPrint('migrateLocalToFirestore note error: $e');
         }
       }
 
-      debugPrint('FirestoreSyncService: migración local → Firestore completada');
+      await prefs.setBool(migrationFlagKey, true);
+      debugPrint('FirestoreSyncService: migración idempotente v2 completada');
     } catch (e) {
       debugPrint('FirestoreSyncService migrateLocalToFirestore error: $e');
     }

@@ -71,6 +71,11 @@ class _TopicDetailScreenState extends ConsumerState<TopicDetailScreen> {
       appBar: AppBar(
         title: const Text('Tema'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.flag_outlined),
+            tooltip: 'Reportar tema',
+            onPressed: () => _showReportDialog(context),
+          ),
           if (currentUid != null && currentUid == widget.topic.autorUid)
             IconButton(
               icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
@@ -170,20 +175,36 @@ class _TopicDetailScreenState extends ConsumerState<TopicDetailScreen> {
                         style: TextStyle(fontSize: 14.5, height: 1.5, color: isDark ? Colors.white70 : Colors.black87),
                       ),
                       const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: Icon(
-                              currentUid != null && widget.topic.likes.contains(currentUid)
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded,
-                              color: Colors.redAccent,
-                              size: 20,
-                            ),
-                            onPressed: () => ForumRepository.instance.toggleLike(widget.topic.id),
-                          ),
-                          Text('${widget.topic.likes.length} bendiciones', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                        ],
+                      StreamBuilder<ForumTopic?>(
+                        stream: ForumRepository.instance.watchTopic(widget.topic.id),
+                        initialData: widget.topic,
+                        builder: (context, topicSnap) {
+                          final liveTopic = topicSnap.data ?? widget.topic;
+                          final isLiked =
+                              currentUid != null && liveTopic.likes.contains(currentUid);
+                          return Row(
+                            children: [
+                              IconButton(
+                                icon: Icon(
+                                  isLiked
+                                      ? Icons.favorite_rounded
+                                      : Icons.favorite_border_rounded,
+                                  color: Colors.redAccent,
+                                  size: 20,
+                                ),
+                                tooltip: isLiked ? 'Quitar bendición' : 'Dar bendición',
+                                onPressed: () => ForumRepository.instance.toggleLike(
+                                  liveTopic.id,
+                                  currentlyLiked: isLiked,
+                                ),
+                              ),
+                              Text(
+                                '${liveTopic.likes.length} bendiciones',
+                                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -311,6 +332,54 @@ class _TopicDetailScreenState extends ConsumerState<TopicDetailScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _showReportDialog(BuildContext context) async {
+    final controller = TextEditingController();
+    final motivo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reportar publicación'),
+        content: TextField(
+          controller: controller,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            hintText: 'Describe brevemente el motivo del reporte...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Enviar reporte'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (motivo == null || motivo.isEmpty) return;
+    try {
+      await ForumRepository.instance.reportContent(
+        topicId: widget.topic.id,
+        motivo: motivo,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Reporte enviado para moderación. Gracias.')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo enviar el reporte: $e')),
+        );
+      }
+    }
   }
 }
 

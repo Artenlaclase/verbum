@@ -13,6 +13,7 @@ class LiturgicalDay {
   final String cicloFerial; // I, II
   final int semanaTiempo; // Semana 1, 2, 3...
   final List<DailyReading> lecturas;
+  final bool isOfficialLectionary;
 
   const LiturgicalDay({
     required this.fecha,
@@ -24,14 +25,17 @@ class LiturgicalDay {
     required this.cicloFerial,
     this.semanaTiempo = 1,
     this.lecturas = const [],
+    this.isOfficialLectionary = false,
   });
 
   Color get color => LiturgicalColors.fromName(colorNombre);
 
   bool get isSolemnidad => rango.toLowerCase() == 'solemnidad';
+  bool get isDomingo => rango.toLowerCase() == 'domingo';
   bool get isFiesta => rango.toLowerCase() == 'fiesta';
   bool get isMemoria => rango.toLowerCase() == 'memoria';
   bool get isFeria => rango.toLowerCase() == 'feria';
+  bool get hasVerifiedReadings => lecturas.isNotEmpty;
 
   LiturgicalDay copyWith({
     DateTime? fecha,

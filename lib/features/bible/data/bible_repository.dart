@@ -206,22 +206,41 @@ class BibleRepository {
       }
     }
 
-    final lower = clean.toLowerCase();
+    final lower = _normalize(clean);
     final results = <BibleVerse>[];
+    const int maxResults = 80;
 
-    // Buscar en los libros más consultados o en la semilla
-    for (final v in BibleInitialData.seedVerses) {
-      if (v.texto.toLowerCase().contains(lower)) {
-        final book = await getBookById(v.libroId);
-        results.add(BibleVerse(
-          id: v.id,
-          libroId: v.libroId,
-          capitulo: v.capitulo,
-          numero: v.numero,
-          texto: v.texto,
-          libroNombre: book?.nombre,
-          libroAbreviatura: book?.abreviatura,
-        ));
+    // Buscar en los 66 libros RVR09 empaquetados (con caché en memoria)
+    for (final book in BibleInitialData.books) {
+      if (results.length >= maxResults) break;
+      final bookJson = await _loadBookJson(book.id);
+      if (bookJson == null) continue;
+
+      final chapters = bookJson['chapters'] as Map<String, dynamic>?;
+      if (chapters == null) continue;
+
+      for (final chEntry in chapters.entries) {
+        if (results.length >= maxResults) break;
+        final chapterNum = int.tryParse(chEntry.key);
+        if (chapterNum == null) continue;
+
+        final versesList = chEntry.value as List<dynamic>;
+        for (int i = 0; i < versesList.length; i++) {
+          final text = versesList[i].toString();
+          if (_normalize(text).contains(lower)) {
+            final verseNum = i + 1;
+            results.add(BibleVerse(
+              id: book.id * 1000000 + chapterNum * 1000 + verseNum,
+              libroId: book.id,
+              capitulo: chapterNum,
+              numero: verseNum,
+              texto: text,
+              libroNombre: book.nombre,
+              libroAbreviatura: book.abreviatura,
+            ));
+            if (results.length >= maxResults) break;
+          }
+        }
       }
     }
 
