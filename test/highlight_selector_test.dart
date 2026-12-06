@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:verbum/core/providers/app_providers.dart';
 import 'package:verbum/features/bible/data/bible_initial_data.dart';
-import 'package:verbum/features/bible/data/bible_repository.dart';
 import 'package:verbum/features/bible/presentation/chapter_reader_screen.dart';
 import 'package:verbum/features/profile/data/profile_repository.dart';
 import 'package:verbum/features/profile/models/user_annotation.dart';
@@ -102,37 +101,6 @@ void main() {
       await tester.pump();
 
       semantics.dispose();
-    },
-  );
-
-  test(
-    'Regresión Web: Génesis 1:1 usa ID 101001 y el filtro de capítulo recupera el color más reciente sin duplicar',
-    () async {
-      final repo = BibleRepository();
-      final genesis1 = await repo.getVerses(1, 1);
-      expect(genesis1, isNotEmpty);
-      expect(genesis1.first.id, equals(101001));
-
-      // Verificar que el prefijo de capítulo 101000 incluye 101001..101999
-      const primaryPrefix = 1 * 100000 + 1 * 1000;
-      expect(genesis1.first.id >= primaryPrefix && genesis1.first.id < primaryPrefix + 1000, isTrue);
-
-      // Verificar orden cronológico para prevalencia del color más reciente
-      final hOld = UserHighlight(
-        id: 1,
-        versiculoId: 101001,
-        color: '#FFF176',
-        fechaCreacion: DateTime.utc(2026, 12, 6, 20, 0),
-      );
-      final hNew = UserHighlight(
-        id: 2,
-        versiculoId: 101001,
-        color: '#A5D6A7',
-        fechaCreacion: DateTime.utc(2026, 12, 6, 20, 5),
-      );
-      final sorted = [hNew, hOld]..sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
-      final map = {for (final h in sorted) h.versiculoId: h.color};
-      expect(map[101001], equals('#A5D6A7'));
     },
   );
 }

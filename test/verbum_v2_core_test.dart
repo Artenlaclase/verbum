@@ -3,9 +3,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:verbum/core/services/entitlement_service.dart';
 import 'package:verbum/core/services/sync_queue_service.dart';
 import 'package:verbum/core/utils/id_generator.dart';
+import 'package:verbum/features/bible/data/bible_repository.dart';
 import 'package:verbum/features/profile/data/profile_repository.dart';
 import 'package:verbum/features/profile/models/reading_history.dart';
 import 'package:verbum/features/profile/models/saved_passage.dart';
+import 'package:verbum/features/profile/models/user_annotation.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -218,6 +220,32 @@ void main() {
         ProfileRepository.calculateReadingStreak(oldHistory, referenceNow: refNow),
         0,
       );
+    });
+
+    test('Regresión Web: Génesis 1:1 usa ID 101001 y el filtro de capítulo recupera el color más reciente sin duplicar', () async {
+      final bibleRepo = BibleRepository();
+      final genesis1 = await bibleRepo.getVerses(1, 1);
+      expect(genesis1, isNotEmpty);
+      expect(genesis1.first.id, equals(101001));
+
+      const primaryPrefix = 1 * 100000 + 1 * 1000;
+      expect(genesis1.first.id >= primaryPrefix && genesis1.first.id < primaryPrefix + 1000, isTrue);
+
+      final hOld = UserHighlight(
+        id: 1,
+        versiculoId: 101001,
+        color: '#FFF176',
+        fechaCreacion: DateTime.utc(2026, 12, 6, 20, 0),
+      );
+      final hNew = UserHighlight(
+        id: 2,
+        versiculoId: 101001,
+        color: '#A5D6A7',
+        fechaCreacion: DateTime.utc(2026, 12, 6, 20, 5),
+      );
+      final sorted = [hNew, hOld]..sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+      final map = {for (final h in sorted) h.versiculoId: h.color};
+      expect(map[101001], equals('#A5D6A7'));
     });
   });
 }

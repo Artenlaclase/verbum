@@ -60,7 +60,19 @@ Catálogo formal de todos los hallazgos identificados en la Etapa 1, con trazabi
 - **Riesgo:** Manipulación de datos comunitarios, spam y documentos huérfanos.
 - **Solución propuesta:** Validar campos, longitudes y categorías en `firestore.rules`; restringir mutaciones de `likes` (solo añadir/quitar el propio `request.auth.uid` con `hasOnly` + `toSet().difference`) y `respuestas_count` (+1 exacto); usar `FieldValue.arrayUnion/arrayRemove`; agregar reportes (`forum_reports`) y roles de moderación; limpiar subcolección al borrar tema.
 - **Estado de resolución:** Implementado en rama `verbum-2.0` (Etapa 2 — Orden 5)
-- **Prueba realizada:** Pendiente de verificación en Etapa 2.
+- **Prueba realizada:** Validado en Firebase Emulator `demo-verbum` (8/8 suites aprobadas).
+
+---
+
+## C6. Colisión de 408 identificadores bíblicos entre Salmos (caps. 101–131) y Proverbios (caps. 1–31)
+- **Archivo:** `lib/features/bible/data/bible_repository.dart`, `lib/features/profile/data/profile_repository.dart`, `lib/core/services/firestore_sync_service.dart`
+- **Línea / Función:** `BibleRepository.getVerses` (L147), `BibleRepository.searchVerses` (L232), `addHighlight`, `getHighlightsForChapter`
+- **Descripción:** La fórmula histórica `libroId * 100000 + capitulo * 1000 + versiculo` solo reserva espacio para 99 capítulos por libro. Como Salmos (`libroId = 19`) tiene 150 capítulos, genera **408 colisiones exactas** entre Salmos 101–131 y Proverbios 1–31 (ej. `2001001` = Sal 101:1 ≡ Prov 1:1) y desborda Salmos 132–150 al prefijo `20`.
+- **Gravedad:** Crítica
+- **Riesgo:** Sobrescritura y mezcla de subrayados, notas y sincronización entre Salmos 101–131 y Proverbios 1–31.
+- **Solución propuesta:** Adopción gradual de la utilidad centralizada `VerseIdentity` (`lib/core/utils/verse_identity.dart`) con ID numérico v2 (`libroId * 1000000 + capitulo * 1000 + versiculo`, 0 colisiones en 31.084 versículos), clave canónica `EDICION:libroId:capitulo:versiculo`, metadatos explícitos y manejo seguro de IDs históricos ambiguos.
+- **Estado de resolución:** Base `VerseIdentity` implementada y verificada (Etapa 2.8.4C.1B); migración de identificadores existentes pendiente de autorización.
+- **Prueba realizada:** `test/verse_identity_test.dart` (unicidad de los 31.084 versículos, separación de ediciones y detección de legados ambiguos).
 
 ---
 
