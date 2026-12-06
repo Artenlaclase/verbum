@@ -12,7 +12,9 @@ service cloud.firestore {
     }
 
     function isModeratorOrAdmin() {
-      return isSignedIn() && request.auth.token.role in ['admin', 'moderator'];
+      return isSignedIn()
+        && ('role' in request.auth.token)
+        && request.auth.token.role in ['admin', 'moderator'];
     }
 
     function validForumCategory(cat) {
@@ -39,7 +41,7 @@ service cloud.firestore {
     // Verifica que respuestas_count SOLO pueda incrementarse (+1) en un WriteBatch atómico
     // que cree simultáneamente una respuesta válida nueva del mismo usuario autenticado.
     function isValidAtomicReplyIncrement(topicId) {
-      let replyId = request.resource.data.last_reply_id;
+      let replyId = request.resource.data.get('last_reply_id', '');
       let replyPath = /databases/$(database)/documents/forum_topics/$(topicId)/replies/$(replyId);
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['respuestas_count', 'last_reply_id'])
         && request.resource.data.respuestas_count is int

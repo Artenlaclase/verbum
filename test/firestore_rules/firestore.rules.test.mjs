@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
-} from '@firebase/rules-unit-testing';
-import {
+} = require('@firebase/rules-unit-testing');
+const {
   doc,
   getDoc,
   setDoc,
@@ -17,7 +20,7 @@ import {
   increment,
   arrayUnion,
   arrayRemove,
-} from 'firebase/firestore';
+} = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-verbum';
 const RULES_PATH = path.resolve('../../firestore.rules');
@@ -67,11 +70,12 @@ test('2. Aislamiento estricto: usuario no puede leer ni escribir datos de otro u
 
 test('3. Entitlements y transacciones son SOLO LECTURA para el dueño', async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await setDoc(doc(ctx.firestore(), 'users/alice/entitlements/current'), {
+    const adminDb = ctx.firestore();
+    await setDoc(doc(adminDb, 'users/alice/entitlements/current'), {
       tier: 'camino_abierto',
       status: 'active',
     });
-    await setDoc(doc(ctx.firestore(), 'users/alice/transactions/tx1'), {
+    await setDoc(doc(adminDb, 'users/alice/transactions/tx1'), {
       grossAmount: 3990,
     });
   });
@@ -234,11 +238,12 @@ test('7. Foro: respuestas_count NO puede incrementarse sin crear una respuesta a
 
 test('8. Configuración administrativa, reportes y moderación RBAC', async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await setDoc(doc(ctx.firestore(), 'config/sostenimiento'), {
+    const adminDb = ctx.firestore();
+    await setDoc(doc(adminDb, 'config/sostenimiento'), {
       paymentsEnabled: false,
       tiersCLP: [1990, 3990, 6990],
     });
-    await setDoc(doc(ctx.firestore(), 'forum_topics/t1'), {
+    await setDoc(doc(adminDb, 'forum_topics/t1'), {
       titulo: 'Tema para moderar',
       contenido: 'Contenido reportado.',
       autor_uid: 'alice',
