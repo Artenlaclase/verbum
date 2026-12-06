@@ -188,7 +188,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           // 2. 🆕 TARJETA "MODO CORRIDO" (Empieza en Génesis 1:1 para usuarios nuevos)
           bookmarkAsync.when(
             loading: () => const SizedBox.shrink(),
-            error: (_, __) => const SizedBox.shrink(),
+            error: (_, _) => const SizedBox.shrink(),
             data: (bm) {
               return ContinueReadingCard(
                 bookmark: bm,

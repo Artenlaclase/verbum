@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
@@ -165,12 +164,12 @@ class ShareService {
                         Navigator.pop(ctx);
                         Navigator.push(
                           context,
-                          MaterialPageRoute(builder: (_) => const ForumScreen()),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Abre un nuevo tema en el Foro para reflexionar sobre $reference'),
-                            behavior: SnackBarBehavior.floating,
+                          MaterialPageRoute(
+                            builder: (_) => ForumScreen(
+                              initialTitle: 'Reflexión sobre $reference',
+                              initialContent: '«$text» — $reference',
+                              initialCategory: 'Reflexión',
+                            ),
                           ),
                         );
                       },

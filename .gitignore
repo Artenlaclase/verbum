@@ -15,6 +15,12 @@ RESUMEN_IMPLEMENTACION.md
 SUGERENCIAS_TEMATICAS_IMPLEMENTACION.md
 DOCUMENTACION_ULTIMOS_CAMBIOS_FIREBASE.md
 ULTIMOS_CAMBIOS.md
+AUDITORIA_SEGURIDAD_Y_REVISION_EXHAUSTIVA.md
+REGISTRO_CAMBIOS.md
+docs/audit/
+test/firestore_rules/node_modules/
+firebase-debug.log
+firestore-debug.log
 .vercel/
 _flutter/
 # IntelliJ related

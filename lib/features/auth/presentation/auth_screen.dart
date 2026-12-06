@@ -3,7 +3,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../../../core/providers/auth_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/theme/app_theme.dart';
@@ -187,7 +186,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     final cardColor = isDark
         ? AppTheme.darkCard.withValues(alpha: 0.7)
         : Colors.white.withValues(alpha: 0.95);
-    final textColor = isDark ? Colors.white : const Color(0xFF1F1B16);
     final subtleColor = isDark ? Colors.white54 : Colors.black54;
 
     return Scaffold(

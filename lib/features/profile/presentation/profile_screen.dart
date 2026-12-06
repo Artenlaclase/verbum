@@ -10,7 +10,6 @@ import '../../../core/theme/liturgical_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
 import '../../forum/presentation/forum_screen.dart';
 import '../models/user_profile.dart';
-import 'saved_passages_screen.dart';
 
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});

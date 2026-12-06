@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -43,23 +44,26 @@ class UserEntitlement {
         source: 'default',
       );
 
-  /// Indica si el usuario cuenta con beneficios activos de Custodio de la Palabra
-  /// o pertenencia institucional activa a Comunidad Verbum.
-  bool get isCustodio {
+  /// Evalúa si el usuario posee permisos vigentes en el instante [now].
+  bool isCustodioAt(DateTime now) {
     if (tier == VerbumTier.caminoAbierto) return false;
     if (status != EntitlementStatus.active &&
         status != EntitlementStatus.gracePeriod) {
       return false;
     }
-    if (validUntil != null && validUntil!.isBefore(DateTime.now())) {
+    if (validUntil != null && !validUntil!.isAfter(now)) {
       return false;
     }
     return true;
   }
 
+  /// Indica si el usuario cuenta con beneficios activos de Custodio de la Palabra
+  /// o pertenencia institucional activa a Comunidad Verbum.
+  bool get isCustodio => isCustodioAt(DateTime.now());
+
   factory UserEntitlement.fromMap(Map<String, dynamic> map) {
     final tierStr = (map['tier'] as String? ?? 'camino_abierto').toLowerCase();
-    final statusStr = (map['status'] as String? ?? 'active').toLowerCase();
+    final statusStr = (map['status'] as String? ?? 'expired').toLowerCase();
 
     final tier = switch (tierStr) {
       'custodio' => VerbumTier.custodio,
@@ -95,6 +99,13 @@ class UserEntitlement {
 
 /// Servicio centralizado de permisos validados desde backend.
 /// Nunca confía en preferencias locales ni editables por el usuario.
+///
+/// Política de autoridad inequívoca (fail-closed):
+/// 1. Si existe `users/{uid}/entitlements/current`, ese documento es la autoridad absoluta.
+///    Ante contradicción con Custom Claims (ej. documento revocado o expirado vs claim viejo),
+///    siempre prevalece el documento oficial y se deniegan privilegios.
+/// 2. Si el documento no existe o ocurre error de red/Firebase, se deniegan privilegios
+///    adicionales devolviendo [UserEntitlement.caminoAbierto()] sin restringir funciones gratuitas.
 class EntitlementService {
   static final EntitlementService instance = EntitlementService._();
   EntitlementService._();
@@ -102,11 +113,69 @@ class EntitlementService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
+  /// Claves reservadas que jamás deben aceptarse desde preferencias editables o backups.
+  static const Set<String> reservedPreferenceKeys = {
+    'esCustodio',
+    'custodio',
+    'tier',
+    'role',
+    'entitlement',
+    'entitlements',
+    'isAdmin',
+    'admin',
+  };
+
+  /// Sanea cualquier mapa de preferencias eliminando claves reservadas de permisos.
+  static Map<String, dynamic> sanitizePreferences(Map<String, dynamic> raw) {
+    final clean = Map<String, dynamic>.from(raw);
+    for (final key in reservedPreferenceKeys) {
+      clean.remove(key);
+    }
+    return clean;
+  }
+
+  /// Resuelve de forma determinista y fail-closed la autoridad de permisos.
+  static UserEntitlement resolveAuthority({
+    UserEntitlement? documentEntitlement,
+    Map<String, dynamic>? authClaims,
+    DateTime? now,
+  }) {
+    final clock = now ?? DateTime.now();
+
+    // 1. Documento oficial en Firestore tiene precedencia absoluta (incluso sobre claims cacheados)
+    if (documentEntitlement != null) {
+      if (!documentEntitlement.isCustodioAt(clock)) {
+        return UserEntitlement(
+          tier: VerbumTier.caminoAbierto,
+          status: documentEntitlement.status,
+          source: 'document_denied',
+          validUntil: documentEntitlement.validUntil,
+          updatedAt: documentEntitlement.updatedAt,
+        );
+      }
+      return documentEntitlement;
+    }
+
+    // 2. Sin documento oficial, solo se permite claim explícito no revocado de administrador
+    if (authClaims != null && authClaims['revoked'] != true) {
+      if (authClaims['role'] == 'admin') {
+        return const UserEntitlement(
+          tier: VerbumTier.custodio,
+          status: EntitlementStatus.active,
+          source: 'admin_claim',
+        );
+      }
+    }
+
+    // 3. Fail-closed: cualquier ausencia, ambigüedad o error retorna Camino Abierto
+    return UserEntitlement.caminoAbierto();
+  }
+
   DocumentReference<Map<String, dynamic>> _entitlementDoc(String uid) =>
       _db.collection('users').doc(uid).collection('entitlements').doc('current');
 
   /// Observa en tiempo real el documento de permisos del usuario en Firestore.
-  /// Si no hay sesión o el documento no existe, retorna Camino Abierto.
+  /// En caso de error o desconexión emite Camino Abierto (fail-closed).
   Stream<UserEntitlement> watchEntitlement(String? uid) {
     if (uid == null || uid.isEmpty) {
       return Stream.value(UserEntitlement.caminoAbierto());
@@ -116,40 +185,47 @@ class EntitlementService {
       if (!snapshot.exists || snapshot.data() == null) {
         return UserEntitlement.caminoAbierto();
       }
-      return UserEntitlement.fromMap(snapshot.data()!);
-    }).handleError((Object error, StackTrace stackTrace) {
-      debugPrint('EntitlementService watchEntitlement error: $error');
-    });
+      final docEnt = UserEntitlement.fromMap(snapshot.data()!);
+      return resolveAuthority(documentEntitlement: docEnt);
+    }).transform(
+      StreamTransformer<UserEntitlement, UserEntitlement>.fromHandlers(
+        handleData: (data, sink) => sink.add(data),
+        handleError: (error, stackTrace, sink) {
+          debugPrint('EntitlementService watchEntitlement fail-closed: $error');
+          sink.add(UserEntitlement.caminoAbierto());
+        },
+      ),
+    );
   }
 
-  /// Consulta puntual del estado de permisos validando además Custom Claims si existen.
+  /// Consulta puntual del estado de permisos aplicando la regla de autoridad inequívoca.
   Future<UserEntitlement> getCurrentEntitlement() async {
     final user = _auth.currentUser;
     if (user == null) return UserEntitlement.caminoAbierto();
 
     try {
-      // 1. Verificar documento oficial de solo lectura en Firestore
       final snap = await _entitlementDoc(user.uid)
           .get()
           .timeout(const Duration(seconds: 8));
+
+      UserEntitlement? docEnt;
       if (snap.exists && snap.data() != null) {
-        return UserEntitlement.fromMap(snap.data()!);
+        docEnt = UserEntitlement.fromMap(snap.data()!);
       }
 
-      // 2. Fallback a Custom Claims firmados por Firebase Auth (si el backend los emitió)
-      final idToken = await user.getIdTokenResult();
-      final claims = idToken.claims ?? const <String, dynamic>{};
-      if (claims['custodio'] == true || claims['role'] == 'admin') {
-        return const UserEntitlement(
-          tier: VerbumTier.custodio,
-          status: EntitlementStatus.active,
-          source: 'auth_claim',
-        );
-      }
+      Map<String, dynamic>? claims;
+      try {
+        final idToken = await user.getIdTokenResult();
+        claims = idToken.claims;
+      } catch (_) {}
+
+      return resolveAuthority(
+        documentEntitlement: docEnt,
+        authClaims: claims,
+      );
     } catch (e) {
-      debugPrint('EntitlementService getCurrentEntitlement error: $e');
+      debugPrint('EntitlementService getCurrentEntitlement fail-closed: $e');
+      return UserEntitlement.caminoAbierto();
     }
-
-    return UserEntitlement.caminoAbierto();
   }
 }

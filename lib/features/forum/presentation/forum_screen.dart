@@ -4,14 +4,22 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/providers/auth_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/theme/liturgical_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
 import '../data/forum_repository.dart';
 import '../models/forum_models.dart';
 import 'topic_detail_screen.dart';
 
 class ForumScreen extends ConsumerStatefulWidget {
-  const ForumScreen({super.key});
+  final String? initialTitle;
+  final String? initialContent;
+  final String? initialCategory;
+
+  const ForumScreen({
+    super.key,
+    this.initialTitle,
+    this.initialContent,
+    this.initialCategory,
+  });
 
   @override
   ConsumerState<ForumScreen> createState() => _ForumScreenState();
@@ -19,6 +27,7 @@ class ForumScreen extends ConsumerStatefulWidget {
 
 class _ForumScreenState extends ConsumerState<ForumScreen> {
   String _selectedCategory = 'Todos';
+  bool _prefillOpened = false;
 
   final List<String> _categories = [
     'Todos',
@@ -112,6 +121,22 @@ class _ForumScreenState extends ConsumerState<ForumScreen> {
     }
 
     // Persona AUTENTICADA: acceso pleno al foro
+    if (!_prefillOpened &&
+        (widget.initialTitle != null || widget.initialContent != null)) {
+      _prefillOpened = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _showCreateTopicModal(
+          context,
+          profile?.nombre ?? 'Lector',
+          profile?.avatar ?? '✝️',
+          initialTitle: widget.initialTitle,
+          initialContent: widget.initialContent,
+          initialCategory: widget.initialCategory,
+        );
+      });
+    }
+
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -146,7 +171,7 @@ class _ForumScreenState extends ConsumerState<ForumScreen> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               itemCount: _categories.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final cat = _categories[index];
                 final isSelected = _selectedCategory == cat;
@@ -218,7 +243,7 @@ class _ForumScreenState extends ConsumerState<ForumScreen> {
                 return ListView.separated(
                   padding: const EdgeInsets.all(16),
                   itemCount: topics.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
                   itemBuilder: (context, index) {
                     final topic = topics[index];
                     return _buildTopicCard(topic, isDark);
@@ -376,10 +401,20 @@ class _ForumScreenState extends ConsumerState<ForumScreen> {
     );
   }
 
-  void _showCreateTopicModal(BuildContext context, String autorNombre, String autorAvatar) {
-    final titleController = TextEditingController();
-    final contentController = TextEditingController();
-    String selectedCat = 'Oración';
+  void _showCreateTopicModal(
+    BuildContext context,
+    String autorNombre,
+    String autorAvatar, {
+    String? initialTitle,
+    String? initialContent,
+    String? initialCategory,
+  }) {
+    final titleController = TextEditingController(text: initialTitle ?? '');
+    final contentController = TextEditingController(text: initialContent ?? '');
+    String selectedCat = (initialCategory != null &&
+            ForumRepository.allowedCategories.contains(initialCategory))
+        ? initialCategory
+        : 'Oración';
 
     showModalBottomSheet(
       context: context,

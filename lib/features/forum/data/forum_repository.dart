@@ -192,12 +192,17 @@ class ForumRepository {
     );
 
     final repliesCol = _topicsCollection.doc(topicId).collection('replies');
-    await repliesCol.add(reply.toMap());
+    final replyRef = repliesCol.doc();
 
-    // Incrementar contador de respuestas (+1 exacto conforme a firestore.rules)
-    await _topicsCollection.doc(topicId).update({
+    // WriteBatch atómico: crea la respuesta e incrementa el contador vinculado a replyRef.id
+    // (exigido por firestore.rules mediante existsAfter/getAfter para impedir manipulación directa)
+    final batch = _db.batch();
+    batch.set(replyRef, reply.toMap());
+    batch.update(_topicsCollection.doc(topicId), {
       'respuestas_count': FieldValue.increment(1),
+      'last_reply_id': replyRef.id,
     });
+    await batch.commit();
     _lastReplyAt = now;
   }
 
@@ -218,7 +223,7 @@ class ForumRepository {
 
     await _reportsCollection.add({
       'topic_id': topicId,
-      if (replyId != null) 'reply_id': replyId,
+      'reply_id': ?replyId,
       'reporter_uid': user.uid,
       'motivo': cleanMotivo,
       'estado': 'pendiente',

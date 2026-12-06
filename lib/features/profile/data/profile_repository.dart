@@ -49,7 +49,7 @@ class ProfileRepository {
       await prefs.remove('verbum_history');
       await prefs.remove('verbum_highlights');
       await prefs.remove('verbum_notes');
-      await SyncQueueService.instance.clear();
+      await SyncQueueService.instance.clear(uid: AuthService.instance.uid);
       await _firestore.clearTombstones();
 
       final db = await _dbHelper.database;

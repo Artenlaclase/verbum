@@ -10,6 +10,7 @@ import '../../features/profile/models/user_profile.dart';
 import '../../features/bible/data/bible_initial_data.dart';
 import '../utils/id_generator.dart';
 import 'auth_service.dart';
+import 'entitlement_service.dart';
 import 'sync_queue_service.dart';
 
 /// Servicio de sincronización offline-first con Cloud Firestore.
@@ -25,23 +26,18 @@ class FirestoreSyncService {
   final SyncQueueService _queue = SyncQueueService.instance;
 
   static const Duration _timeout = Duration(seconds: 10);
-  static const String _deletedPassagesKey = 'verbum_deleted_passages_v2';
+  static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
 
   String? get _uid => AuthService.instance.uid;
   bool get _hasUser => _uid != null;
+  String get _deletedPassagesKey => '$_deletedPassagesPrefix${_uid ?? 'anonymous'}';
 
   DocumentReference<Map<String, dynamic>> _userDoc() =>
       _db.collection('users').doc(_uid!);
 
   /// Limpia claves reservadas de permisos que nunca deben escribirse desde cliente.
-  Map<String, dynamic> _sanitizeProfilePreferences(Map<String, dynamic> prefs) {
-    final clean = Map<String, dynamic>.from(prefs);
-    clean.remove('esCustodio');
-    clean.remove('custodio');
-    clean.remove('tier');
-    clean.remove('role');
-    return clean;
-  }
+  Map<String, dynamic> _sanitizeProfilePreferences(Map<String, dynamic> prefs) =>
+      EntitlementService.sanitizePreferences(prefs);
 
   Future<Set<String>> _getDeletedPassageIds() async {
     try {
@@ -83,10 +79,19 @@ class FirestoreSyncService {
           break;
         case 'passage':
           if (op.operation == 'delete') {
+            // Tombstone remoto persistente para sincronización multidispositivo
             await _userDoc()
                 .collection('passages')
                 .doc(op.entityId)
-                .delete()
+                .set(
+                  {
+                    'remote_id': op.entityId,
+                    'deleted': true,
+                    'deleted_at': DateTime.now().toUtc().toIso8601String(),
+                    'updated_at': DateTime.now().toUtc().toIso8601String(),
+                  },
+                  SetOptions(merge: true),
+                )
                 .timeout(_timeout);
           } else {
             await _userDoc()
@@ -118,7 +123,7 @@ class FirestoreSyncService {
               .timeout(_timeout);
           break;
       }
-    });
+    }, uid: _uid);
   }
 
   Future<void> _writeProfileRemote(Map<String, dynamic> profileData) async {
@@ -129,7 +134,7 @@ class FirestoreSyncService {
     await _userDoc().set(
       {
         'uid': _uid,
-        if (email != null) 'email': email,
+        'email': ?email,
         'nombre': profileData['nombre'],
         'avatar': profileData['avatar'],
         'ultima_sincronizacion': nowIso,
@@ -143,7 +148,7 @@ class FirestoreSyncService {
         .set(
           {
             ...profileData,
-            if (email != null) 'email': email,
+            'email': ?email,
             'uid': _uid,
             'ultima_sincronizacion': nowIso,
           },
@@ -188,6 +193,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService saveProfile enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'profile',
         entityId: 'profile',
         operation: 'upsert',
@@ -238,6 +244,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService saveBookmark enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'bookmark',
         entityId: 'bookmark',
         operation: 'upsert',
@@ -267,8 +274,12 @@ class FirestoreSyncService {
       final snap = await query.get().timeout(_timeout);
       final list = <SavedPassage>[];
       for (final d in snap.docs) {
-        if (deletedIds.contains(d.id)) continue;
         final data = Map<String, dynamic>.from(d.data());
+        // Respetar tanto tombstones locales como soft-delete remoto (multidispositivo)
+        if (data['deleted'] == true || deletedIds.contains(d.id)) {
+          await markPassageDeletedLocally(d.id);
+          continue;
+        }
         data['remote_id'] = d.id;
         data['id'] = (data['id'] as int?) ?? int.tryParse(d.id) ?? d.id.hashCode;
         list.add(SavedPassage.fromMap(data));
@@ -306,6 +317,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService savePassage enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'passage',
         entityId: docId,
         operation: 'upsert',
@@ -319,19 +331,28 @@ class FirestoreSyncService {
   Future<void> deletePassage(String docId) async {
     if (!_hasUser || docId.isEmpty) return;
     await markPassageDeletedLocally(docId);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final tombstonePayload = {
+      'remote_id': docId,
+      'deleted': true,
+      'deleted_at': nowIso,
+      'updated_at': nowIso,
+    };
     try {
+      // Soft-delete persistente en Firestore para garantizar propagación multidispositivo
       await _userDoc()
           .collection('passages')
           .doc(docId)
-          .delete()
+          .set(tombstonePayload, SetOptions(merge: true))
           .timeout(_timeout);
     } catch (e) {
       debugPrint('FirestoreSyncService deletePassage enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'passage',
         entityId: docId,
         operation: 'delete',
-        payload: {'remote_id': docId},
+        payload: tombstonePayload,
         errorMessage: e.toString(),
       );
     }
@@ -366,6 +387,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService logReading enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'history',
         entityId: docId,
         operation: 'upsert',
@@ -425,6 +447,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService addHighlight enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'highlight',
         entityId: docId,
         operation: 'upsert',
@@ -489,6 +512,7 @@ class FirestoreSyncService {
     } catch (e) {
       debugPrint('FirestoreSyncService addNote enqueued: $e');
       await _queue.enqueue(
+        uid: _uid,
         entityType: 'note',
         entityId: docId,
         operation: 'upsert',
@@ -683,8 +707,16 @@ class FirestoreSyncService {
         }
       }
 
-      await prefs.setBool(migrationFlagKey, true);
-      debugPrint('FirestoreSyncService: migración idempotente v2 completada');
+      // Solo marcar migración completada si no quedaron operaciones pendientes en cola
+      final remainingQueue = await _queue.loadQueue(uid: uid);
+      if (remainingQueue.isEmpty) {
+        await prefs.setBool(migrationFlagKey, true);
+        debugPrint('FirestoreSyncService: migración idempotente v2 completada');
+      } else {
+        debugPrint(
+          'FirestoreSyncService: migración parcial (${remainingQueue.length} pendientes en cola); se reanudará automáticamente',
+        );
+      }
     } catch (e) {
       debugPrint('FirestoreSyncService migrateLocalToFirestore error: $e');
     }

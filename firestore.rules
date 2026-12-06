@@ -19,6 +19,13 @@ service cloud.firestore {
       return cat in ['Oración', 'Reflexión', 'Preguntas Bíblicas', 'Testimonios', 'Comunidad'];
     }
 
+    // Verifica que un documento de usuario/perfil no intente inyectar campos reservados de privilegios
+    function hasNoReservedPrivilegeFields(data) {
+      return !data.keys().hasAny(['esCustodio', 'custodio', 'tier', 'role', 'entitlement', 'entitlements', 'isAdmin', 'admin'])
+        && (!(data.keys().hasAny(['preferencias']) && data.preferencias is map)
+            || !data.preferencias.keys().hasAny(['esCustodio', 'custodio', 'tier', 'role', 'entitlement', 'entitlements', 'isAdmin', 'admin']));
+    }
+
     // Verifica que el usuario solo agrega o quita su propio UID del arreglo likes
     function isValidSelfLikeToggle() {
       let oldLikes = resource.data.likes.toSet();
@@ -29,10 +36,28 @@ service cloud.firestore {
           || (removed.size() == 1 && added.size() == 0 && removed.hasOnly([request.auth.uid]));
     }
 
+    // Verifica que respuestas_count SOLO pueda incrementarse (+1) en un WriteBatch atómico
+    // que cree simultáneamente una respuesta válida nueva del mismo usuario autenticado.
+    function isValidAtomicReplyIncrement(topicId) {
+      let replyId = request.resource.data.last_reply_id;
+      let replyPath = /databases/$(database)/documents/forum_topics/$(topicId)/replies/$(replyId);
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['respuestas_count', 'last_reply_id'])
+        && request.resource.data.respuestas_count is int
+        && request.resource.data.respuestas_count == resource.data.respuestas_count + 1
+        && replyId is string
+        && replyId.size() >= 8
+        && replyId != resource.data.get('last_reply_id', '')
+        && !exists(replyPath)
+        && existsAfter(replyPath)
+        && getAfter(replyPath).data.autor_uid == request.auth.uid
+        && getAfter(replyPath).data.topic_id == topicId;
+    }
+
     // ==================== PERFIL Y DATOS DEL USUARIO ====================
 
     match /users/{userId} {
-      allow read, write: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
 
       // Permisos de Custodio / Comunidad Verbum: SOLO LECTURA para cliente.
       // Únicamente el backend (Cloud Functions / Admin SDK) puede escribir aquí.
@@ -49,7 +74,8 @@ service cloud.firestore {
 
       // Colecciones de estudio personal del usuario
       match /data/{docId} {
-        allow read, write: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
       }
       match /passages/{passageId} {
         allow read, write: if isOwner(userId);
@@ -116,11 +142,8 @@ service cloud.firestore {
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
           && isValidSelfLikeToggle()
         )
-        // 4. Incremento estricto (+1) del contador al publicar una respuesta
-        || (
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['respuestas_count'])
-          && request.resource.data.respuestas_count == resource.data.respuestas_count + 1
-        )
+        // 4. Incremento atómico (+1) vinculado a la creación real de una respuesta en el mismo batch
+        || isValidAtomicReplyIncrement(topicId)
       );
 
       allow delete: if isSignedIn()
@@ -131,6 +154,7 @@ service cloud.firestore {
 
         allow create: if isSignedIn()
           && request.resource.data.autor_uid == request.auth.uid
+          && request.resource.data.topic_id == topicId
           && request.resource.data.contenido is string
           && request.resource.data.contenido.size() >= 1
           && request.resource.data.contenido.size() <= 2000;

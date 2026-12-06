@@ -49,6 +49,34 @@ void main() {
       });
       expect(org.isCustodio, true);
     });
+
+    test('Contradicción entre documento revocado y Custom Claim deniega privilegios (fail-closed)', () {
+      final revokedDoc = UserEntitlement.fromMap({
+        'tier': 'custodio',
+        'status': 'revoked',
+      });
+      final resolved = EntitlementService.resolveAuthority(
+        documentEntitlement: revokedDoc,
+        authClaims: {'custodio': true, 'role': 'admin'},
+      );
+      expect(resolved.isCustodio, false);
+      expect(resolved.tier, VerbumTier.caminoAbierto);
+    });
+
+    test('sanitizePreferences elimina claves reservadas de privilegios', () {
+      final clean = EntitlementService.sanitizePreferences({
+        'fontSize': 18.0,
+        'esCustodio': true,
+        'tier': 'custodio',
+        'role': 'admin',
+        'isAdmin': true,
+      });
+      expect(clean.containsKey('fontSize'), true);
+      expect(clean.containsKey('esCustodio'), false);
+      expect(clean.containsKey('tier'), false);
+      expect(clean.containsKey('role'), false);
+      expect(clean.containsKey('isAdmin'), false);
+    });
   });
 
   group('IdGenerator - Unicidad e Idempotencia', () {
@@ -59,67 +87,90 @@ void main() {
       expect(a.length, 36);
     });
 
-    test('deterministicId produce siempre el mismo ID para la misma clave', () {
-      final id1 = IdGenerator.deterministicId('note', '43003016|Mi nota|2026-01-01');
-      final id2 = IdGenerator.deterministicId('note', '43003016|Mi nota|2026-01-01');
-      final id3 = IdGenerator.deterministicId('note', '43003016|Otra nota|2026-01-01');
+    test('deterministicId produce siempre el mismo ID para la misma clave y no colisiona en notas distintas', () {
+      final id1 = IdGenerator.deterministicId('note', '43003016|Mi nota|2026-01-01T10:00:00Z');
+      final id2 = IdGenerator.deterministicId('note', '43003016|Mi nota|2026-01-01T10:00:00Z');
+      final id3 = IdGenerator.deterministicId('note', '43003016|Otra nota distinta|2026-01-01T10:00:00Z');
       expect(id1, equals(id2));
       expect(id1, isNot(equals(id3)));
     });
   });
 
-  group('SyncQueueService - Cola offline, deduplicación y reintentos', () {
+  group('SyncQueueService - Cola offline, aislamiento por UID y dead-letter', () {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
     });
 
     test('Deduplica por (entityType, entityId) y delete reemplaza upsert pendiente', () async {
       final queue = SyncQueueService.instance;
-      await queue.clear();
+      await queue.clear(uid: 'user_1');
 
       await queue.enqueue(
+        uid: 'user_1',
         entityType: 'passage',
         entityId: 'psg_1',
         operation: 'upsert',
         payload: {'titulo': 'Salmo 23'},
       );
       await queue.enqueue(
+        uid: 'user_1',
         entityType: 'passage',
         entityId: 'psg_1',
         operation: 'delete',
-        payload: {'remote_id': 'psg_1'},
+        payload: {'remote_id': 'psg_1', 'deleted': true},
       );
 
-      final ops = await queue.loadQueue();
+      final ops = await queue.loadQueue(uid: 'user_1');
       expect(ops.length, 1);
       expect(ops.first.operation, 'delete');
     });
 
-    test('Reintenta operaciones fallidas y vacía cola cuando la red vuelve', () async {
+    test('Aísla estrictamente colas entre distintos usuarios al cambiar de cuenta', () async {
       final queue = SyncQueueService.instance;
-      await queue.clear();
+      await queue.clear(uid: 'alice');
+      await queue.clear(uid: 'bob');
 
       await queue.enqueue(
+        uid: 'alice',
         entityType: 'note',
-        entityId: 'note_1',
+        entityId: 'n_alice',
         operation: 'upsert',
-        payload: {'contenido': 'Reflexión'},
+        payload: {'contenido': 'Nota de Alicia'},
       );
 
-      // Primer intento falla (sin conexión)
-      final processedFail = await queue.flush((op) async {
-        throw Exception('Sin conexión');
-      });
-      expect(processedFail, 0);
-      final afterFail = await queue.loadQueue();
-      expect(afterFail.length, 1);
-      expect(afterFail.first.retryCount, 1);
-      expect(queue.state.value.status, SyncStatusKind.error);
+      expect((await queue.loadQueue(uid: 'alice')).length, 1);
+      expect((await queue.loadQueue(uid: 'bob')).isEmpty, true);
+    });
 
-      // Segundo intento exitoso
-      final processedOk = await queue.flush((op) async {});
+    test('Preserva operaciones en dead-letter tras maxRetries y permite recuperarlas', () async {
+      final queue = SyncQueueService.instance;
+      await queue.clear(uid: 'user_dl');
+
+      await queue.enqueue(
+        uid: 'user_dl',
+        entityType: 'note',
+        entityId: 'note_dl',
+        operation: 'upsert',
+        payload: {'contenido': 'Reflexión persistente'},
+      );
+
+      for (int i = 0; i < SyncQueueService.maxRetries; i++) {
+        await queue.flush((op) async {
+          throw Exception('Sin conexión');
+        }, uid: 'user_dl');
+      }
+
+      final stuck = await queue.loadQueue(uid: 'user_dl');
+      expect(stuck.length, 1);
+      expect(stuck.first.isDeadLetter, true);
+      expect(queue.state.value.deadLetterCount, 1);
+
+      // Recuperación manual/al reconectar
+      final reactivated = await queue.retryDeadLetters(uid: 'user_dl');
+      expect(reactivated, 1);
+      final processedOk = await queue.flush((op) async {}, uid: 'user_dl');
       expect(processedOk, 1);
-      expect(await queue.loadQueue(), isEmpty);
+      expect(await queue.loadQueue(uid: 'user_dl'), isEmpty);
       expect(queue.state.value.status, SyncStatusKind.idle);
     });
   });

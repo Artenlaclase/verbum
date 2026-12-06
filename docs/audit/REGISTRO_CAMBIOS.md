@@ -81,6 +81,25 @@ Registro cronológico y verificable de cada modificación efectuada en la rama `
 
 ---
 
-## Pruebas Agregadas
+## Pruebas Agregadas y Resultados Reales
 - `test/liturgical_calculator_test.dart`: ampliado con fechas verificadas (Pascua 2024–2027, ciclos A/B/C y I/II, Cuaresma sin desfase, Triduo, Ascensión, Trinidad, Corpus Christi, Cristo Rey, conteo inverso Tiempo Ordinario y `LectionaryProvider`).
 - `test/verbum_v2_core_test.dart` (nuevo): pruebas unitarias para `UserEntitlement`, `IdGenerator`, `SyncQueueService`, `SavedPassage` y `calculateReadingStreak`.
+- **`flutter analyze --no-pub`:** **0 errores** (24 avisos menores de estilo/imports preexistentes; 0 advertencias de `.withOpacity`).
+- **`flutter test --no-pub`:** **33/33 pruebas exitosas** (`All tests passed!`).
+- **Pendiente de entorno externo:** Pruebas de reglas en Firebase Emulator (requieren `firebase-tools` + Java y autorización para emulador).
+
+---
+
+## Etapa 2.7 — Ejecución, Validación y Consolidación Técnica
+- **`.gitignore`:** Se excluyeron `docs/audit/`, `REGISTRO_CAMBIOS.md`, `AUDITORIA_SEGURIDAD_Y_REVISION_EXHAUSTIVA.md` y `test/firestore_rules/node_modules/`.
+- **Seguridad Custodio (2.7.2):** Política *fail-closed* con autoridad inequívoca (`EntitlementService.resolveAuthority` + `sanitizePreferences` + bloqueo de campos reservados en `firestore.rules`).
+- **Firebase Emulator (2.7.3):** Suite aislada creada en `test/firestore_rules/` para proyecto `demo-verbum` (8 grupos / 14 escenarios); bloqueada la instalación `npm install` por certificado TLS local (`UNABLE_TO_GET_ISSUER_CERT_LOCALLY`).
+- **Foro Atómico (2.7.4):** `isValidAtomicReplyIncrement` con `WriteBatch` + `!exists` + `existsAfter` + `getAfter` en `firestore.rules` y `ForumRepository.addReply`.
+- **Offline / Multidispositivo / Migración (2.7.5–2.7.6):** Aislamiento por `uid` en `SyncQueueService` y tombstones locales, preservación `isDeadLetter` recuperable con `retryDeadLetters()`, soft-delete remoto (`deleted: true`) en Firestore, bandera `verbum_migrated_v2_{uid}` solo si la cola quedó vacía.
+- **UX y Calidad (2.7.8):** Prellenado de versículo compartido al abrir el Foro (`ShareService` → `ForumScreen`) y reducción de avisos de `flutter analyze` de 24 a 10 `info` (0 `error`, 0 `warning`).
+- **Identidad Ecuménica (2.7.9):** Creado `AGENTS.md` en raíz y 4 documentos adicionales en `docs/audit/` (`VALIDACION_ETAPA_2.md`, `IDENTIDAD_ECUMENICA.md`, `MATRIZ_PRUEBAS.md`, `RIESGOS_RESIDUALES.md`).
+- **Pruebas Finales (2.7.10):**
+  - `flutter --version`: Flutter 3.38.9 / Dart 3.10.8 (exit code 0).
+  - `flutter analyze --no-pub`: 0 errores, 0 warnings, 10 `info` (exit code 1 por lints `info`).
+  - `flutter test --no-pub`: **36/36 pruebas aprobadas** (`All tests passed!`, exit code 0).
+  - `flutter build web --release --no-pub`: **`√ Built build\web`** en 79,2s (exit code 0).
