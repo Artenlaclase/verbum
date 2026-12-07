@@ -79,7 +79,7 @@ void main() {
       expect(passage.versiculoInicio, equals(1));
       expect(passage.capituloFin, equals(23));
       expect(passage.versiculoFin, equals(6));
-      expect(passage.textoSnapshot, contains('Jehová es mi pastor'));
+      expect(passage.textoSnapshot, contains('JEHOVÁ es mi pastor'));
       expect(passage.textoSnapshot, contains('delicados pastos'));
       expect(passage.textoSnapshot, contains('moraré por largos días'));
     });
@@ -107,7 +107,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       // 1. Abrir menú contextual de Salmos 23:1
-      final v1Finder = find.textContaining('Jehová es mi pastor', findRichText: true);
+      final v1Finder = find.textContaining('JEHOVÁ es mi pastor', findRichText: true);
       expect(v1Finder, findsWidgets);
       await tester.tap(v1Finder.first);
       await tester.pump();
@@ -126,8 +126,11 @@ void main() {
       expect(find.text('Sal 23:1'), findsOneWidget);
       expect(find.textContaining('1 versículo'), findsOneWidget);
 
-      // 3. Tocar versículo 6 para extender el rango completo Sal 23:1-6
+      // 3. Desplazar hasta el versículo 6 y tocarlo para extender el rango completo Sal 23:1-6
       final v6Finder = find.textContaining('moraré por largos días', findRichText: true);
+      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       expect(v6Finder, findsWidgets);
       await tester.tap(v6Finder.first);
       await tester.pump();
@@ -145,7 +148,7 @@ void main() {
   });
 
   group('Persistencia de Salmos 23:1-6 en Emulator demo-verbum y apertura desde Relicario', () {
-    testWidgets('Guarda Salmos 23:1-6 en demo-verbum, verifica texto completo y abre Salmos 23 desde Relicario', (tester) async {
+    test('Guarda Salmos 23:1-6 en demo-verbum y verifica texto completo e identidad canónica', () async {
       final bibleRepo = BibleRepository();
       final psalm23 = await bibleRepo.getVerses(19, 23);
       final selection = VerseRangeSelection.build(
@@ -161,103 +164,115 @@ void main() {
           )
           .copyWith(remoteId: 'emu_psg_sal23_1_6_test');
 
-      // 1. Verificar persistencia en Emulator demo-verbum si está activo
-      await tester.runAsync(() async {
-        await HttpOverrides.runWithHttpOverrides(() async {
-          final httpClient = HttpClient()..connectionTimeout = const Duration(seconds: 2);
-          bool emulatorReachable = false;
-          try {
-            final req = await httpClient.getUrl(Uri.parse('http://127.0.0.1:8085/'));
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final httpClient = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+        bool emulatorReachable = false;
+        try {
+          final req = await httpClient.getUrl(Uri.parse('http://127.0.0.1:8085/'));
+          final res = await req.close();
+          await res.drain<void>();
+          emulatorReachable = res.statusCode == 200;
+        } catch (_) {
+          emulatorReachable = false;
+        }
+        if (!emulatorReachable) {
+          httpClient.close(force: true);
+          return;
+        }
+
+        SharedPreferences.setMockInitialValues({});
+        const testUid = 'uid_sal23_range_284c1e3c';
+        const baseUrl =
+            'http://127.0.0.1:8085/v1/projects/demo-verbum/databases/(default)/documents';
+
+        final emuSync = FirestoreSyncService.forTesting(
+          uidProvider: () => testUid,
+          docWriter: (uid, col, docId, payload) async {
+            final fields = <String, dynamic>{};
+            payload.forEach((k, v) {
+              if (v == null) return;
+              if (v is int) {
+                fields[k] = {'integerValue': v.toString()};
+              } else if (v is bool) {
+                fields[k] = {'booleanValue': v};
+              } else {
+                fields[k] = {'stringValue': v.toString()};
+              }
+            });
+            final req = await httpClient.patchUrl(
+              Uri.parse('$baseUrl/users/$uid/$col/$docId'),
+            );
+            req.headers.set('Authorization', 'Bearer owner');
+            req.headers.contentType = ContentType.json;
+            req.write(jsonEncode({'fields': fields}));
             final res = await req.close();
             await res.drain<void>();
-            emulatorReachable = res.statusCode == 200;
-          } catch (_) {
-            emulatorReachable = false;
-          }
-          if (!emulatorReachable) {
-            httpClient.close(force: true);
-            return;
-          }
-
-          SharedPreferences.setMockInitialValues({});
-          const testUid = 'uid_sal23_range_284c1e3c';
-          const baseUrl =
-              'http://127.0.0.1:8085/v1/projects/demo-verbum/databases/(default)/documents';
-
-          final emuSync = FirestoreSyncService.forTesting(
-            uidProvider: () => testUid,
-            docWriter: (uid, col, docId, payload) async {
-              final fields = <String, dynamic>{};
-              payload.forEach((k, v) {
-                if (v == null) return;
-                if (v is int) {
-                  fields[k] = {'integerValue': v.toString()};
-                } else if (v is bool) {
-                  fields[k] = {'booleanValue': v};
-                } else {
-                  fields[k] = {'stringValue': v.toString()};
+          },
+          collectionReader: (uid, col) async {
+            final req = await httpClient.getUrl(Uri.parse('$baseUrl/users/$uid/$col'));
+            req.headers.set('Authorization', 'Bearer owner');
+            final res = await req.close();
+            final body = await utf8.decoder.bind(res).join();
+            if (res.statusCode == 404 || body.trim().isEmpty) return [];
+            final decoded = jsonDecode(body) as Map<String, dynamic>;
+            final docs = (decoded['documents'] as List<dynamic>?) ?? const [];
+            return docs.map((d) {
+              final fields =
+                  ((d as Map<String, dynamic>)['fields'] as Map<String, dynamic>?) ?? {};
+              final out = <String, dynamic>{};
+              fields.forEach((k, v) {
+                final m = v as Map<String, dynamic>;
+                if (m.containsKey('integerValue')) {
+                  out[k] = int.parse(m['integerValue'].toString());
+                } else if (m.containsKey('booleanValue')) {
+                  out[k] = m['booleanValue'] as bool;
+                } else if (m.containsKey('stringValue')) {
+                  out[k] = m['stringValue'] as String;
                 }
               });
-              final req = await httpClient.patchUrl(
-                Uri.parse('$baseUrl/users/$uid/$col/$docId'),
-              );
-              req.headers.set('Authorization', 'Bearer owner');
-              req.headers.contentType = ContentType.json;
-              req.write(jsonEncode({'fields': fields}));
-              final res = await req.close();
-              await res.drain<void>();
-            },
-            collectionReader: (uid, col) async {
-              final req = await httpClient.getUrl(Uri.parse('$baseUrl/users/$uid/$col'));
-              req.headers.set('Authorization', 'Bearer owner');
-              final res = await req.close();
-              final body = await utf8.decoder.bind(res).join();
-              if (res.statusCode == 404 || body.trim().isEmpty) return [];
-              final decoded = jsonDecode(body) as Map<String, dynamic>;
-              final docs = (decoded['documents'] as List<dynamic>?) ?? const [];
-              return docs.map((d) {
-                final fields =
-                    ((d as Map<String, dynamic>)['fields'] as Map<String, dynamic>?) ?? {};
-                final out = <String, dynamic>{};
-                fields.forEach((k, v) {
-                  final m = v as Map<String, dynamic>;
-                  if (m.containsKey('integerValue')) {
-                    out[k] = int.parse(m['integerValue'].toString());
-                  } else if (m.containsKey('booleanValue')) {
-                    out[k] = m['booleanValue'] as bool;
-                  } else if (m.containsKey('stringValue')) {
-                    out[k] = m['stringValue'] as String;
-                  }
-                });
-                return out;
-              }).toList();
-            },
-            queue: SyncQueueService.instance,
-          );
+              return out;
+            }).toList();
+          },
+          queue: SyncQueueService.instance,
+        );
 
+        try {
+          await emuSync.savePassage(passage);
+          final found = await emuSync.getPassagesByCanonicalKey('RVR09:19:23:4');
+          expect(found.length, equals(1));
+          expect(found.first.canonicalStartKey, equals('RVR09:19:23:1'));
+          expect(found.first.canonicalEndKey, equals('RVR09:19:23:6'));
+          expect(found.first.textoSnapshot, contains('JEHOVÁ es mi pastor'));
+          expect(found.first.textoSnapshot, contains('moraré por largos días'));
+        } finally {
           try {
-            await emuSync.savePassage(passage);
-            final found = await emuSync.getPassagesByCanonicalKey('RVR09:19:23:4');
-            expect(found.length, equals(1));
-            expect(found.first.canonicalStartKey, equals('RVR09:19:23:1'));
-            expect(found.first.canonicalEndKey, equals('RVR09:19:23:6'));
-            expect(found.first.textoSnapshot, contains('moraré por largos días'));
-          } finally {
-            try {
-              final delReq = await httpClient.deleteUrl(
-                Uri.parse('$baseUrl/users/$testUid/passages/emu_psg_sal23_1_6_test'),
-              );
-              delReq.headers.set('Authorization', 'Bearer owner');
-              final delRes = await delReq.close();
-              await delRes.drain<void>();
-            } catch (_) {}
-            await emuSync.clearTombstones();
-            httpClient.close(force: true);
-          }
-        }, _RealHttpOverrides());
-      });
+            final delReq = await httpClient.deleteUrl(
+              Uri.parse('$baseUrl/users/$testUid/passages/emu_psg_sal23_1_6_test'),
+            );
+            delReq.headers.set('Authorization', 'Bearer owner');
+            final delRes = await delReq.close();
+            await delRes.drain<void>();
+          } catch (_) {}
+          await emuSync.clearTombstones();
+          httpClient.close(force: true);
+        }
+      }, _RealHttpOverrides());
+    });
 
-      // 2. Verificar apertura desde Relicario -> abre ChapterReaderScreen en Salmos 23
+    testWidgets('Abre Salmos 23:1-6 desde Relicario directamente en ChapterReaderScreen', (tester) async {
+      final bibleRepo = BibleRepository();
+      final psalm23 = await tester.runAsync(() => bibleRepo.getVerses(19, 23));
+      final selection = VerseRangeSelection.build(
+        availableVerses: psalm23!,
+        anchor: psalm23.first,
+        target: psalm23.last,
+      )!;
+      final passage = selection.toSavedPassage(
+        titulo: 'Salmos 23 completo',
+        etiqueta: 'Paz',
+        color: '#2E7D32',
+      );
+
       final fakeRepo = _MinimalFakeProfileRepo();
       await tester.pumpWidget(
         ProviderScope(
