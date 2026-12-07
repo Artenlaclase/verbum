@@ -2,7 +2,7 @@
 class DatabaseSchema {
   DatabaseSchema._();
 
-  static const int version = 2;
+  static const int version = 3;
   static const String databaseName = 'verbum_local.db';
 
   // DDL de Tablas Bíblicas (RVR09)
@@ -126,8 +126,18 @@ class DatabaseSchema {
       color TEXT,
       fecha_creacion DATETIME,
       updated_at DATETIME,
-      deleted_at DATETIME
+      deleted_at DATETIME,
+      canonical_key TEXT,
+      edition_code TEXT,
+      schema_version INTEGER,
+      libro_id INTEGER,
+      capitulo INTEGER,
+      versiculo INTEGER
     );
+  ''';
+
+  static const String createIndexSubrayadosCanonicalKey = '''
+    CREATE INDEX IF NOT EXISTS idx_subrayados_canonical_key ON subrayados(canonical_key);
   ''';
 
   static const String createTableNotas = '''
@@ -139,8 +149,18 @@ class DatabaseSchema {
       contenido TEXT,
       fecha_creacion DATETIME,
       fecha_modificacion DATETIME,
-      deleted_at DATETIME
+      deleted_at DATETIME,
+      canonical_key TEXT,
+      edition_code TEXT,
+      schema_version INTEGER,
+      libro_id INTEGER,
+      capitulo INTEGER,
+      versiculo INTEGER
     );
+  ''';
+
+  static const String createIndexNotasCanonicalKey = '''
+    CREATE INDEX IF NOT EXISTS idx_notas_canonical_key ON notas(canonical_key);
   ''';
 
   static const String createTableSyncQueue = '''
@@ -207,7 +227,9 @@ class DatabaseSchema {
     createIndexPasajesPerfil,
     createIndexPasajesEtiqueta,
     createTableSubrayados,
+    createIndexSubrayadosCanonicalKey,
     createTableNotas,
+    createIndexNotasCanonicalKey,
     createTableFavoritos,
     createTableMarcadorLectura,
     createTableHistorialLectura,
@@ -226,5 +248,25 @@ class DatabaseSchema {
     'ALTER TABLE notas ADD COLUMN remote_id TEXT;',
     'ALTER TABLE notas ADD COLUMN deleted_at DATETIME;',
     createTableSyncQueue,
+  ];
+
+  /// Sentencias de migración incremental no destructiva v2 -> v3:
+  /// agrega columnas de identidad bíblica canónica en subrayados y notas
+  /// sin modificar ni convertir identificadores históricos existentes.
+  static const List<String> migrationV2ToV3 = [
+    'ALTER TABLE subrayados ADD COLUMN canonical_key TEXT;',
+    'ALTER TABLE subrayados ADD COLUMN edition_code TEXT;',
+    'ALTER TABLE subrayados ADD COLUMN schema_version INTEGER;',
+    'ALTER TABLE subrayados ADD COLUMN libro_id INTEGER;',
+    'ALTER TABLE subrayados ADD COLUMN capitulo INTEGER;',
+    'ALTER TABLE subrayados ADD COLUMN versiculo INTEGER;',
+    'ALTER TABLE notas ADD COLUMN canonical_key TEXT;',
+    'ALTER TABLE notas ADD COLUMN edition_code TEXT;',
+    'ALTER TABLE notas ADD COLUMN schema_version INTEGER;',
+    'ALTER TABLE notas ADD COLUMN libro_id INTEGER;',
+    'ALTER TABLE notas ADD COLUMN capitulo INTEGER;',
+    'ALTER TABLE notas ADD COLUMN versiculo INTEGER;',
+    createIndexSubrayadosCanonicalKey,
+    createIndexNotasCanonicalKey,
   ];
 }

@@ -73,6 +73,16 @@ class DatabaseHelper {
         }
       }
     }
+    if (oldVersion < 3) {
+      for (final sql in DatabaseSchema.migrationV2ToV3) {
+        try {
+          await db.execute(sql);
+        } catch (e) {
+          // Tolerante si la columna/índice ya existía en una instalación previa
+          debugPrint('DatabaseHelper migration v2->v3 notice: $e');
+        }
+      }
+    }
   }
 
   Future<void> close() async {
