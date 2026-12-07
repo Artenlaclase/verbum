@@ -232,6 +232,25 @@ class SyncQueueService {
     await prefs.setStringList(_keyFor(uid), encoded);
   }
 
+  /// Extrae el timestamp efectivo del payload (normalizado a UTC) para ordenar
+  /// operaciones de `passage`, `note` y `highlight` y rechazar escrituras obsoletas.
+  static DateTime? _extractPayloadTimestamp(Map<String, dynamic> payload) {
+    const keys = <String>[
+      'deleted_at',
+      'updated_at',
+      'fecha_modificacion',
+      'fecha_creacion',
+      'fecha_guardado',
+    ];
+    for (final key in keys) {
+      final raw = payload[key];
+      if (raw == null) continue;
+      final parsed = DateTime.tryParse(raw.toString());
+      if (parsed != null) return parsed.toUtc();
+    }
+    return null;
+  }
+
   /// Encola una operación asegurando aislamiento por [uid], identidad canónica (`canonicalKey`)
   /// y deduplicación por `(entityType, entityId)` (y por `canonicalKey` en subrayados).
   /// Si ya existía una operación para la misma entidad (por ejemplo al editar una nota),
@@ -310,29 +329,53 @@ class SyncQueueService {
 
       if (existingIdx >= 0) {
         final existing = queue[existingIdx];
+        final isProtectedEntity = entityType == 'passage' ||
+            entityType == 'note' ||
+            entityType == 'highlight';
 
-        // En pasajes: una eliminación pendiente prevalece sobre cualquier upsert tardío,
-        // y un upsert antiguo (updated_at anterior) nunca puede sobrescribir uno más reciente
-        // ni restaurar versículos ya retirados.
-        if (entityType == 'passage' && operation == 'upsert') {
-          if (existing.operation == 'delete') {
-            return;
-          }
-          final existingTs = DateTime.tryParse(
-            existing.payload['updated_at']?.toString() ?? '',
-          );
-          final incomingTs = DateTime.tryParse(
-            normalizedPayload['updated_at']?.toString() ?? '',
-          );
-          if (existingTs != null &&
+        if (isProtectedEntity) {
+          final existingTs = _extractPayloadTimestamp(existing.payload);
+          final incomingTs = _extractPayloadTimestamp(normalizedPayload);
+
+          if (operation == 'upsert') {
+            if (existing.operation == 'delete') {
+              // En pasajes y notas (ID único por registro), un delete pendiente
+              // prevalece siempre sobre cualquier upsert tardío.
+              if (entityType == 'passage' || entityType == 'note') {
+                return;
+              }
+              // En subrayados (ID determinista por versículo): permitir recreación
+              // legítima solo si el upsert trae evidencia temporal estrictamente
+              // posterior al delete; de lo contrario el delete prevalece y no
+              // resucita operaciones obsoletas.
+              final deleteRefTs = existingTs ?? existing.updatedAt.toUtc();
+              if (incomingTs == null || !incomingTs.isAfter(deleteRefTs)) {
+                return;
+              }
+            } else if (existingTs != null &&
+                incomingTs != null &&
+                incomingTs.isBefore(existingTs)) {
+              // Un upsert antiguo nunca sobrescribe uno más reciente
+              return;
+            }
+          } else if (operation == 'delete' &&
+              existing.operation == 'delete' &&
+              existingTs != null &&
               incomingTs != null &&
               incomingTs.isBefore(existingTs)) {
+            // Un delete antiguo no degrada un delete más reciente
             return;
           }
         }
 
+        final mergedCanonicalKey = effectiveCanonicalKey ?? existing.canonicalKey;
+        if (mergedCanonicalKey != null &&
+            !normalizedPayload.containsKey('canonical_key')) {
+          normalizedPayload['canonical_key'] = mergedCanonicalKey;
+        }
+
         queue[existingIdx] = existing.copyWith(
-          canonicalKey: effectiveCanonicalKey,
+          canonicalKey: mergedCanonicalKey,
           operation: operation,
           payload: normalizedPayload,
           revision: existing.revision + 1,
