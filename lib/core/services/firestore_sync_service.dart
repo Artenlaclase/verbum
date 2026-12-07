@@ -74,6 +74,8 @@ class FirestoreSyncService {
   final FirestoreCollectionReader? _collectionReaderOverride;
   final FirestoreDocDeleter? _docDeleterOverride;
   final SyncQueueService? _queueOverride;
+  final Set<String> _inFlightFlushUids = <String>{};
+  final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
 
   static const Duration _timeout = Duration(seconds: 10);
   static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
@@ -224,67 +226,111 @@ class FirestoreSyncService {
 
   // ==================== COLA OFFLINE / REINTENTOS ====================
 
-  Future<int> flushPendingOperations() async {
+  /// Vacía las operaciones pendientes del UID activo.
+  ///
+  /// - Impide `flush` duplicados simultáneos sobre el mismo UID.
+  /// - Con `respectCooldown: true` (lecturas automáticas y reconexión), aplica
+  ///   una ventana mínima entre intentos fallidos para evitar bucles de reintentos.
+  /// - Si no hay operaciones elegibles en cola, retorna `0` de inmediato sin bloquear.
+  Future<int> flushPendingOperations({
+    bool respectCooldown = false,
+    Duration cooldown = const Duration(seconds: 5),
+  }) async {
     if (!_hasUser) return 0;
-    return _queue.flush((op) async {
-      switch (op.entityType) {
-        case 'profile':
-          await _writeProfileRemote(op.payload);
-          break;
-        case 'bookmark':
-          await _userDoc()
-              .collection('data')
-              .doc('bookmark')
-              .set(op.payload, SetOptions(merge: true))
-              .timeout(_timeout);
-          break;
-        case 'passage':
-          if (op.operation == 'delete') {
-            // Tombstone remoto persistente para sincronización multidispositivo
+    final activeUid = _uid!;
+    if (_inFlightFlushUids.contains(activeUid)) return 0;
+
+    final pending = await _queue.loadQueue(uid: activeUid);
+    final hasEligible = pending.any(
+      (op) => !op.isDeadLetter && !op.isAmbiguousLegacy,
+    );
+    if (!hasEligible) return 0;
+
+    final now = DateTime.now();
+    if (respectCooldown) {
+      final last = _lastFlushAttemptByUid[activeUid];
+      if (last != null && now.difference(last) < cooldown) {
+        return 0;
+      }
+    }
+
+    _inFlightFlushUids.add(activeUid);
+    _lastFlushAttemptByUid[activeUid] = now;
+    try {
+      return await _queue.flush((op) async {
+        // Respetar el UID activo: si cerró sesión o cambió de cuenta, detener nuevas escrituras
+        if (_uid != activeUid) {
+          throw StateError('UID activo cambió durante flushPendingOperations');
+        }
+        switch (op.entityType) {
+          case 'profile':
+            await _writeProfileRemote(op.payload);
+            break;
+          case 'bookmark':
             await _userDoc()
-                .collection('passages')
-                .doc(op.entityId)
-                .set(
-                  {
-                    'remote_id': op.entityId,
-                    'deleted': true,
-                    'deleted_at': DateTime.now().toUtc().toIso8601String(),
-                    'updated_at': DateTime.now().toUtc().toIso8601String(),
-                  },
-                  SetOptions(merge: true),
-                )
+                .collection('data')
+                .doc('bookmark')
+                .set(op.payload, SetOptions(merge: true))
                 .timeout(_timeout);
-          } else {
+            break;
+          case 'passage':
+            if (op.operation == 'delete') {
+              // Tombstone remoto persistente para sincronización multidispositivo
+              await _userDoc()
+                  .collection('passages')
+                  .doc(op.entityId)
+                  .set(
+                    {
+                      'remote_id': op.entityId,
+                      'deleted': true,
+                      'deleted_at': DateTime.now().toUtc().toIso8601String(),
+                      'updated_at': DateTime.now().toUtc().toIso8601String(),
+                    },
+                    SetOptions(merge: true),
+                  )
+                  .timeout(_timeout);
+            } else {
+              await _userDoc()
+                  .collection('passages')
+                  .doc(op.entityId)
+                  .set(op.payload, SetOptions(merge: true))
+                  .timeout(_timeout);
+            }
+            break;
+          case 'history':
             await _userDoc()
-                .collection('passages')
+                .collection('history')
                 .doc(op.entityId)
                 .set(op.payload, SetOptions(merge: true))
                 .timeout(_timeout);
-          }
-          break;
-        case 'history':
-          await _userDoc()
-              .collection('history')
-              .doc(op.entityId)
-              .set(op.payload, SetOptions(merge: true))
-              .timeout(_timeout);
-          break;
-        case 'highlight':
-          if (op.operation == 'delete') {
-            await _deleteCollectionDoc('highlights', op.entityId);
-          } else {
-            await _writeCollectionDoc('highlights', op.entityId, op.payload);
-          }
-          break;
-        case 'note':
-          if (op.operation == 'delete') {
-            await _deleteCollectionDoc('notes', op.entityId);
-          } else {
-            await _writeCollectionDoc('notes', op.entityId, op.payload);
-          }
-          break;
-      }
-    }, uid: _uid);
+            break;
+          case 'highlight':
+            if (op.operation == 'delete') {
+              await _deleteCollectionDoc('highlights', op.entityId);
+            } else {
+              await _writeCollectionDoc('highlights', op.entityId, op.payload);
+            }
+            break;
+          case 'note':
+            if (op.operation == 'delete') {
+              await _deleteCollectionDoc('notes', op.entityId);
+            } else {
+              await _writeCollectionDoc('notes', op.entityId, op.payload);
+            }
+            break;
+        }
+      }, uid: activeUid);
+    } finally {
+      _inFlightFlushUids.remove(activeUid);
+    }
+  }
+
+  Future<void> _flushBeforeRead() async {
+    try {
+      await flushPendingOperations(respectCooldown: true);
+    } catch (e) {
+      debugPrint('FirestoreSyncService _flushBeforeRead warning: $e');
+    }
   }
 
   Future<void> _writeProfileRemote(Map<String, dynamic> profileData) async {
@@ -424,8 +470,8 @@ class FirestoreSyncService {
     if (!_hasUser) return [];
     final normEdition = editionCode?.trim().toUpperCase();
     try {
-      // Intentar vaciar eliminaciones/cambios pendientes antes de leer
-      await flushPendingOperations();
+      // Intentar vaciar eliminaciones/cambios pendientes antes de leer (con cooldown anti-bucle)
+      await _flushBeforeRead();
       final deletedIds = await _getDeletedPassageIds();
 
       final docs = await _readCollectionDocs('passages');
@@ -805,6 +851,7 @@ class FirestoreSyncService {
     }
 
     try {
+      await _flushBeforeRead();
       final docs = await _readCollectionDocs('highlights');
       final legacyCandidates = <UserHighlight>[];
 
@@ -852,6 +899,7 @@ class FirestoreSyncService {
     final normEdition = editionCode.trim().toUpperCase();
 
     try {
+      await _flushBeforeRead();
       final docs = await _readCollectionDocs('highlights');
       final allHighlights = <UserHighlight>[];
       for (final data in docs) {
@@ -1087,6 +1135,7 @@ class FirestoreSyncService {
     }
 
     try {
+      await _flushBeforeRead();
       final docs = await _readCollectionDocs('notes');
       final results = <UserNote>[];
       final legacyCandidates = <UserNote>[];
@@ -1132,6 +1181,7 @@ class FirestoreSyncService {
     final normEdition = editionCode?.trim().toUpperCase();
 
     try {
+      await _flushBeforeRead();
       final docs = await _readCollectionDocs('notes');
       final resolver = _legacyResolver;
       final list = <UserNote>[];

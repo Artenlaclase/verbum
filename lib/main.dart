@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'firebase_options.dart';
 import 'core/database/platform_init.dart';
 import 'core/providers/app_providers.dart';
+import 'core/services/offline_sync_coordinator.dart';
 import 'core/services/web_emulator_bootstrap.dart';
 import 'core/theme/app_theme.dart';
 import 'features/home/presentation/home_screen.dart';
@@ -74,11 +75,38 @@ void main() async {
   );
 }
 
-class VerbumApp extends ConsumerWidget {
+class VerbumApp extends ConsumerStatefulWidget {
   const VerbumApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<VerbumApp> createState() => _VerbumAppState();
+}
+
+class _VerbumAppState extends ConsumerState<VerbumApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    OfflineSyncCoordinator.instance.start();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      OfflineSyncCoordinator.instance.notifyAppResumed();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    OfflineSyncCoordinator.instance.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeStateProvider);
 
     return MaterialApp(
