@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'firebase_options.dart';
 import 'core/database/platform_init.dart';
 import 'core/providers/app_providers.dart';
+import 'core/services/web_emulator_bootstrap.dart';
 import 'core/theme/app_theme.dart';
 import 'features/home/presentation/home_screen.dart';
 
@@ -31,6 +32,15 @@ void main() async {
 
   // Inicialización de Firebase con aislamiento estricto cuando corre en modo Emulator
   try {
+    // En Flutter Web, pre-configura `[DEFAULT]-firebaseEmulatorOrigin` en sessionStorage
+    // ANTES de Firebase.initializeApp() para que firebase_auth_web conecte el Auth Emulator
+    // dentro de ensurePluginInitialized antes de onWaitInitState() y de cualquier petición Auth.
+    prepareWebAuthEmulatorBeforeInit(
+      useEmulator: kUseFirebaseEmulator,
+      host: 'localhost',
+      port: 9099,
+    );
+
     await Firebase.initializeApp(
       options: kUseFirebaseEmulator
           ? _demoEmulatorFirebaseOptions

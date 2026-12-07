@@ -377,4 +377,296 @@ void main() {
       expect(provNotes.first.contenido, equals('Nota Proverbios 1:1'));
     });
   });
+
+  group('Consolidación 2.8.4C.2 - Salmos 101:7 vs Proverbios 1:7 (colisión legada 2001007)', () {
+    test('CRUD múltiple, reapertura SQLite, aislamiento por UID en Web y preservación de ambigua 2001007', () async {
+      SharedPreferences.setMockInitialValues({});
+      final tempDir = await Directory.systemTemp.createTemp('verbum_notes_101_7_');
+      final dbPath = p.join(tempDir.path, 'notes_101_7.db');
+      final db = await DatabaseHelper.instance.openAtPath(dbPath);
+      final corpus = BibleCorpusIndex.fromDirectory(
+        Directory('assets/bible/books'),
+        editionCode: VerseIdentity.defaultEditionCode,
+      );
+      final resolver = LegacyVerseIdResolver(corpus: corpus);
+
+      final psalm101v7 = VerseIdentity(editionCode: 'RVR09', libroId: 19, capitulo: 101, versiculo: 7);
+      final prov1v7 = VerseIdentity(editionCode: 'RVR09', libroId: 20, capitulo: 1, versiculo: 7);
+
+      try {
+        final repoA = ProfileRepository(
+          databaseOverride: db,
+          legacyResolver: resolver,
+          isAuthenticatedOverride: true,
+          uidOverride: 'uid_a_101_7',
+        );
+        final repoB = ProfileRepository(
+          legacyResolver: resolver,
+          isAuthenticatedOverride: true,
+          uidOverride: 'uid_b_101_7',
+        );
+
+        // Sembrar nota histórica ambigua en 2001007 (Sal 101:7 vs Pr 1:7)
+        await db.insert('notas', {
+          'id': 907,
+          'remote_id': 'note_ambig_2001007',
+          'perfil_id': 1,
+          'versiculo_id': 2001007,
+          'contenido': 'Nota histórica ambigua 2001007',
+          'fecha_creacion': now.toIso8601String(),
+          'fecha_modificacion': now.toIso8601String(),
+        });
+
+        // Crear 2 notas en Salmos 101:7 y 1 nota en Proverbios 1:7 para uid_a
+        final nSal1 = UserNote.withIdentity(
+          remoteId: 'note_sal101_7_a',
+          identity: psalm101v7,
+          contenido: 'Los que realizan fraudes no entran.',
+          fechaCreacion: now,
+          fechaModificacion: now,
+        );
+        final nSal2 = UserNote.withIdentity(
+          remoteId: 'note_sal101_7_b',
+          identity: psalm101v7,
+          contenido: 'Segunda reflexión en Salmos 101:7',
+          fechaCreacion: now.add(const Duration(minutes: 1)),
+          fechaModificacion: now.add(const Duration(minutes: 1)),
+        );
+        final nProv1 = UserNote.withIdentity(
+          remoteId: 'note_pr1_7_a',
+          identity: prov1v7,
+          contenido: 'Los insensatos desprecian la sabiduría y la enseñanza',
+          fechaCreacion: now,
+          fechaModificacion: now,
+        );
+        final nBob = UserNote.withIdentity(
+          remoteId: 'note_bob_sal101_7',
+          identity: psalm101v7,
+          contenido: 'Nota privada de uid_b en Salmos 101:7',
+          fechaCreacion: now,
+          fechaModificacion: now,
+        );
+
+        for (final n in [nSal1, nSal2, nProv1]) {
+          await repoA.saveNoteSqlite(n, remoteId: n.remoteId);
+          await repoA.saveNoteWeb(n, uid: 'uid_a_101_7', remoteId: n.remoteId);
+        }
+        await repoB.saveNoteWeb(nBob, uid: 'uid_b_101_7', remoteId: nBob.remoteId);
+
+        // Editar nSal1 conservando remoteId estable sin duplicar
+        await repoA.updateNoteSqlite(
+          remoteId: 'note_sal101_7_a',
+          contenido: 'Los que realizan fraudes no entran (revisada).',
+        );
+        await repoA.updateNoteWeb(
+          remoteId: 'note_sal101_7_a',
+          contenido: 'Los que realizan fraudes no entran (revisada).',
+          uid: 'uid_a_101_7',
+        );
+
+        // Eliminar nSal2 independientemente
+        await repoA.deleteNoteSqlite(remoteId: 'note_sal101_7_b');
+        await repoA.deleteNoteWeb(remoteId: 'note_sal101_7_b', uid: 'uid_a_101_7');
+
+        // Aislamiento por UID en Web
+        final webASal = await repoA.getNotesByCanonicalKeyWeb('RVR09:19:101:7', uid: 'uid_a_101_7');
+        final webAProv = await repoA.getNotesByCanonicalKeyWeb('RVR09:20:1:7', uid: 'uid_a_101_7');
+        final webBSal = await repoB.getNotesByCanonicalKeyWeb('RVR09:19:101:7', uid: 'uid_b_101_7');
+
+        expect(webASal.length, equals(1));
+        expect(webASal.first.remoteId, equals('note_sal101_7_a'));
+        expect(webASal.first.contenido, equals('Los que realizan fraudes no entran (revisada).'));
+        expect(webAProv.length, equals(1));
+        expect(webAProv.first.remoteId, equals('note_pr1_7_a'));
+        expect(webBSal.length, equals(1));
+        expect(webBSal.first.remoteId, equals('note_bob_sal101_7'));
+
+        await db.close();
+
+        // Reapertura real de SQLite -> persistencia intacta y ambigua 2001007 sin autoasignación
+        final reopenedDb = await DatabaseHelper.instance.openAtPath(dbPath);
+        final reopenedRepo = ProfileRepository(
+          databaseOverride: reopenedDb,
+          legacyResolver: resolver,
+          isAuthenticatedOverride: true,
+          uidOverride: 'uid_a_101_7',
+        );
+
+        final sqliteSal = await reopenedRepo.getNotesByCanonicalKeySqlite('RVR09:19:101:7');
+        final sqliteProv = await reopenedRepo.getNotesByCanonicalKeySqlite('RVR09:20:1:7');
+        expect(sqliteSal.length, equals(1));
+        expect(sqliteSal.first.remoteId, equals('note_sal101_7_a'));
+        expect(sqliteSal.first.contenido, equals('Los que realizan fraudes no entran (revisada).'));
+        expect(sqliteProv.length, equals(1));
+        expect(sqliteProv.first.remoteId, equals('note_pr1_7_a'));
+
+        final ambigRow = await reopenedDb.query('notas', where: 'id = ?', whereArgs: [907]);
+        expect(ambigRow.length, equals(1));
+        expect(ambigRow.first['canonical_key'], isNull);
+        expect(ambigRow.first['versiculo_id'], equals(2001007));
+
+        await reopenedDb.close();
+      } finally {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('Emulator demo-verbum: múltiples notas, independencia Salmos 101:7 vs Proverbios 1:7 y aislamiento por UID', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final httpClient = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+        bool emulatorReachable = false;
+        try {
+          final req = await httpClient.getUrl(Uri.parse('http://127.0.0.1:8085/'));
+          final res = await req.close();
+          await res.drain<void>();
+          emulatorReachable = res.statusCode == 200;
+        } catch (_) {
+          emulatorReachable = false;
+        }
+        if (!emulatorReachable) {
+          httpClient.close(force: true);
+          return;
+        }
+
+        const uidA = 'uid_notes_a_284c2';
+        const uidB = 'uid_notes_b_284c2';
+        const baseUrl =
+            'http://127.0.0.1:8085/v1/projects/demo-verbum/databases/(default)/documents';
+        final psalm101v7 = VerseIdentity(editionCode: 'RVR09', libroId: 19, capitulo: 101, versiculo: 7);
+        final prov1v7 = VerseIdentity(editionCode: 'RVR09', libroId: 20, capitulo: 1, versiculo: 7);
+
+        FirestoreSyncService makeSync(String activeUid) {
+          return FirestoreSyncService.forTesting(
+            uidProvider: () => activeUid,
+            docWriter: (uid, col, docId, payload) async {
+              final fields = <String, dynamic>{};
+              payload.forEach((k, v) {
+                if (v == null) return;
+                fields[k] = v is int
+                    ? {'integerValue': v.toString()}
+                    : {'stringValue': v.toString()};
+              });
+              final req = await httpClient.patchUrl(
+                Uri.parse('$baseUrl/users/$uid/$col/$docId'),
+              );
+              req.headers.set('Authorization', 'Bearer owner');
+              req.headers.contentType = ContentType.json;
+              req.write(jsonEncode({'fields': fields}));
+              final res = await req.close();
+              await res.drain<void>();
+            },
+            docDeleter: (uid, col, docId) async {
+              final req = await httpClient.deleteUrl(
+                Uri.parse('$baseUrl/users/$uid/$col/$docId'),
+              );
+              req.headers.set('Authorization', 'Bearer owner');
+              final res = await req.close();
+              await res.drain<void>();
+            },
+            collectionReader: (uid, col) async {
+              final req = await httpClient.getUrl(Uri.parse('$baseUrl/users/$uid/$col'));
+              req.headers.set('Authorization', 'Bearer owner');
+              final res = await req.close();
+              final body = await utf8.decoder.bind(res).join();
+              if (res.statusCode == 404 || body.trim().isEmpty) return [];
+              final decoded = jsonDecode(body) as Map<String, dynamic>;
+              final docs = (decoded['documents'] as List<dynamic>?) ?? const [];
+              return docs.map((d) {
+                final fields = ((d as Map<String, dynamic>)['fields'] as Map<String, dynamic>?) ?? {};
+                final out = <String, dynamic>{};
+                fields.forEach((k, v) {
+                  final m = v as Map<String, dynamic>;
+                  if (m.containsKey('integerValue')) {
+                    out[k] = int.parse(m['integerValue'].toString());
+                  } else if (m.containsKey('stringValue')) {
+                    out[k] = m['stringValue'] as String;
+                  }
+                });
+                return out;
+              }).toList();
+            },
+            queue: SyncQueueService.instance,
+          );
+        }
+
+        final syncA = makeSync(uidA);
+        final syncB = makeSync(uidB);
+
+        try {
+          await syncA.addNote(
+            UserNote.withIdentity(
+              remoteId: 'emu_sal101_7_n1',
+              identity: psalm101v7,
+              contenido: 'Nota 1 Salmos 101:7',
+              fechaCreacion: now,
+              fechaModificacion: now,
+            ).toExtendedMap(),
+            identity: psalm101v7,
+          );
+          await syncA.addNote(
+            UserNote.withIdentity(
+              remoteId: 'emu_sal101_7_n2',
+              identity: psalm101v7,
+              contenido: 'Nota 2 Salmos 101:7',
+              fechaCreacion: now.add(const Duration(seconds: 5)),
+              fechaModificacion: now.add(const Duration(seconds: 5)),
+            ).toExtendedMap(),
+            identity: psalm101v7,
+          );
+          await syncA.addNote(
+            UserNote.withIdentity(
+              remoteId: 'emu_pr1_7_n1',
+              identity: prov1v7,
+              contenido: 'Nota Proverbios 1:7',
+              fechaCreacion: now,
+              fechaModificacion: now,
+            ).toExtendedMap(),
+            identity: prov1v7,
+          );
+          await syncB.addNote(
+            UserNote.withIdentity(
+              remoteId: 'emu_bob_sal101_7',
+              identity: psalm101v7,
+              contenido: 'Nota aislada de uidB',
+              fechaCreacion: now,
+              fechaModificacion: now,
+            ).toExtendedMap(),
+            identity: psalm101v7,
+          );
+
+          // Editar n1 y eliminar n2 en uidA
+          expect(
+            await syncA.updateNote(
+              remoteId: 'emu_sal101_7_n1',
+              identity: psalm101v7,
+              contenido: 'Nota 1 Salmos 101:7 actualizada',
+              fechaCreacion: now,
+            ),
+            isTrue,
+          );
+          expect(await syncA.deleteNote(remoteId: 'emu_sal101_7_n2', identity: psalm101v7), isTrue);
+
+          final aSal = await syncA.getNotesByCanonicalKey('RVR09:19:101:7');
+          final aProv = await syncA.getNotesByCanonicalKey('RVR09:20:1:7');
+          final bSal = await syncB.getNotesByCanonicalKey('RVR09:19:101:7');
+
+          expect(aSal.length, equals(1));
+          expect(aSal.first.remoteId, equals('emu_sal101_7_n1'));
+          expect(aSal.first.contenido, equals('Nota 1 Salmos 101:7 actualizada'));
+          expect(aProv.length, equals(1));
+          expect(aProv.first.remoteId, equals('emu_pr1_7_n1'));
+          expect(bSal.length, equals(1));
+          expect(bSal.first.remoteId, equals('emu_bob_sal101_7'));
+        } finally {
+          await syncA.deleteNote(remoteId: 'emu_sal101_7_n1', identity: psalm101v7);
+          await syncA.deleteNote(remoteId: 'emu_sal101_7_n2', identity: psalm101v7);
+          await syncA.deleteNote(remoteId: 'emu_pr1_7_n1', identity: prov1v7);
+          await syncB.deleteNote(remoteId: 'emu_bob_sal101_7', identity: psalm101v7);
+          httpClient.close(force: true);
+        }
+      }, _RealHttpOverrides());
+    });
+  });
 }
