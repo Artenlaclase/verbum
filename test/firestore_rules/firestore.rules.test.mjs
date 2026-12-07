@@ -23,6 +23,7 @@ const {
 } = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-verbum';
+const FIRESTORE_PORT = Number(process.env.FIRESTORE_EMULATOR_PORT || 8085);
 const RULES_PATH = path.resolve('../../firestore.rules');
 
 let testEnv;
@@ -35,7 +36,7 @@ test.before(async () => {
     projectId: PROJECT_ID,
     firestore: {
       host: '127.0.0.1',
-      port: 8085,
+      port: FIRESTORE_PORT,
       rules,
     },
   });
@@ -430,4 +431,127 @@ test('11. Documentos históricos autorizados: conserva lectura pero bloquea nuev
   await assertFails(updateDoc(doc(alice, 'users/alice/notes/note_legacy_ambig'), {
     contenido: 'Editando histórica ambigua',
   }));
+});
+
+test('12. Pasajes discontinuos en passages: valida verse_keys, inmutabilidad, tombstones, históricos y bloqueo de accesos no autorizados', async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext('alice').firestore();
+  const bob = testEnv.authenticatedContext('bob').firestore();
+
+  // Sembrar pasaje histórico v1 sin verse_keys ni uid/edition_code
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users/alice/passages/psg_hist_legacy'), {
+      titulo: 'Salmo 23 histórico',
+      referencia_inicio: 'Sal 23:1',
+      referencia_fin: 'Sal 23:6',
+      libro_id: 19,
+      capitulo_inicio: 23,
+      versiculo_inicio: 1,
+      capitulo_fin: 23,
+      versiculo_fin: 6,
+      texto_snapshot: 'JEHOVÁ es mi pastor...',
+    });
+  });
+
+  // Positivo: Alice lee y actualiza su pasaje histórico continuo
+  await assertSucceeds(getDoc(doc(alice, 'users/alice/passages/psg_hist_legacy')));
+  await assertSucceeds(updateDoc(doc(alice, 'users/alice/passages/psg_hist_legacy'), {
+    titulo: 'Salmo 23 histórico editado',
+  }));
+
+  // Positivo: Alice crea pasaje discontinuo válido Salmos 23:1-2,4-6
+  const discontRef = doc(alice, 'users/alice/passages/psg_sal23_discont');
+  const validDiscontPayload = {
+    uid: 'alice',
+    remote_id: 'psg_sal23_discont',
+    titulo: 'El Buen Pastor',
+    referencia_inicio: 'Sal 23:1',
+    referencia_fin: 'Sal 23:6',
+    libro_id: 19,
+    capitulo_inicio: 23,
+    versiculo_inicio: 1,
+    capitulo_fin: 23,
+    versiculo_fin: 6,
+    edition_code: 'RVR09',
+    schema_version: 2,
+    canonical_start_key: 'RVR09:19:23:1',
+    canonical_end_key: 'RVR09:19:23:6',
+    verse_keys: [
+      'RVR09:19:23:1',
+      'RVR09:19:23:2',
+      'RVR09:19:23:4',
+      'RVR09:19:23:5',
+      'RVR09:19:23:6',
+    ],
+    texto_snapshot: '1 JEHOVÁ es mi pastor...',
+    deleted: false,
+  };
+  await assertSucceeds(setDoc(discontRef, validDiscontPayload));
+
+  // Positivo: Alice actualiza el mismo pasaje retirando otro versículo (Sal 23:1-2,4-5)
+  await assertSucceeds(updateDoc(discontRef, {
+    referencia_fin: 'Sal 23:5',
+    versiculo_fin: 5,
+    canonical_end_key: 'RVR09:19:23:5',
+    verse_keys: [
+      'RVR09:19:23:1',
+      'RVR09:19:23:2',
+      'RVR09:19:23:4',
+      'RVR09:19:23:5',
+    ],
+  }));
+
+  // Negativo: escritura directa no autenticada o de otro usuario (Bob) -> DENEGADO
+  await assertFails(setDoc(doc(unauth, 'users/alice/passages/psg_unauth'), validDiscontPayload));
+  await assertFails(getDoc(doc(bob, 'users/alice/passages/psg_sal23_discont')));
+  await assertFails(updateDoc(doc(bob, 'users/alice/passages/psg_sal23_discont'), { titulo: 'Hack' }));
+  await assertFails(deleteDoc(doc(bob, 'users/alice/passages/psg_sal23_discont')));
+
+  // Negativo: verse_keys vacío, tipo inválido (string), > 200 elementos o extremos incoherentes -> DENEGADO
+  await assertFails(setDoc(doc(alice, 'users/alice/passages/psg_empty'), {
+    ...validDiscontPayload,
+    remote_id: 'psg_empty',
+    verse_keys: [],
+  }));
+  await assertFails(setDoc(doc(alice, 'users/alice/passages/psg_bad_type'), {
+    ...validDiscontPayload,
+    remote_id: 'psg_bad_type',
+    verse_keys: 'RVR09:19:23:1',
+  }));
+  const tooManyKeys = Array.from({ length: 201 }, (_, i) => `RVR09:19:119:${(i % 176) + 1}`);
+  await assertFails(setDoc(doc(alice, 'users/alice/passages/psg_too_many'), {
+    ...validDiscontPayload,
+    remote_id: 'psg_too_many',
+    canonical_start_key: tooManyKeys[0],
+    canonical_end_key: tooManyKeys[200],
+    verse_keys: tooManyKeys,
+  }));
+  await assertFails(setDoc(doc(alice, 'users/alice/passages/psg_bad_book'), {
+    ...validDiscontPayload,
+    remote_id: 'psg_bad_book',
+    canonical_end_key: 'RVR09:20:1:1',
+    verse_keys: ['RVR09:19:23:1', 'RVR09:20:1:1'],
+  }));
+
+  // Negativo: alterar uid, remote_id o edition_code en documento existente -> DENEGADO
+  await assertFails(updateDoc(discontRef, { uid: 'bob' }));
+  await assertFails(updateDoc(discontRef, { remote_id: 'otro_id' }));
+  await assertFails(updateDoc(discontRef, { edition_code: 'KJV' }));
+
+  // Negativo: cliente antiguo sobrescribiendo sin verse_keys (intentando eliminarlo) -> DENEGADO
+  const { verse_keys: _omitted, ...legacyOverwritePayload } = validDiscontPayload;
+  await assertFails(setDoc(discontRef, legacyOverwritePayload));
+
+  // Positivo: soft-delete (tombstone deleted: true) permitido sobre pasaje activo
+  await assertSucceeds(setDoc(discontRef, {
+    uid: 'alice',
+    remote_id: 'psg_sal23_discont',
+    deleted: true,
+    deleted_at: '2026-12-07T16:00:00.000Z',
+    updated_at: '2026-12-07T16:00:00.000Z',
+  }, { merge: true }));
+
+  // Negativo: intentar resucitar un documento con deleted: true -> DENEGADO
+  await assertFails(updateDoc(discontRef, { deleted: false, titulo: 'Resucitado' }));
+  await assertFails(setDoc(discontRef, validDiscontPayload, { merge: true }));
 });

@@ -125,6 +125,57 @@ service cloud.firestore {
         && (!resource.data.keys().hasAny(['remote_id']) || request.resource.data.remote_id == resource.data.remote_id);
     }
 
+    // Valida estructura, tipo y límites de verse_keys (cuando está presente) en pasajes.
+    // Limitación nativa de Firestore Security Rules (CEL): no existen bucles sobre listas de
+    // longitud variable; por ello se valida tipo, cardinalidad (1..200) y coherencia canónica
+    // de extremos (primero y último). La validación exhaustiva elemento por elemento (orden,
+    // unicidad y existencia en el corpus) se aplica en SavedPassage, ProfileRepository y FirestoreSyncService.
+    function isValidPassageVerseKeys(data) {
+      let keys = data.verse_keys;
+      let edition = data.get('edition_code', 'RVR09');
+      let hasBook = data.keys().hasAny(['libro_id']) && data.libro_id is int;
+      let keyPattern = hasBook
+        ? ('^' + edition + ':' + string(data.libro_id) + ':[0-9]{1,3}:[0-9]{1,3}$')
+        : ('^' + edition + ':[0-9]{1,3}:[0-9]{1,3}:[0-9]{1,3}$');
+      return keys is list
+        && keys.size() >= 1
+        && keys.size() <= 200
+        && keys[0] is string
+        && keys[0].matches(keyPattern)
+        && keys[keys.size() - 1] is string
+        && keys[keys.size() - 1].matches(keyPattern)
+        && (!data.keys().hasAny(['canonical_start_key']) || keys[0] == data.canonical_start_key)
+        && (!data.keys().hasAny(['canonical_end_key']) || keys[keys.size() - 1] == data.canonical_end_key);
+    }
+
+    // Valida documento de pasaje activo (compatible con pasajes históricos continuos y discontinuos)
+    function isValidPassageDocument(data, userId, passageId) {
+      return (!data.keys().hasAny(['uid']) || (data.uid is string && data.uid == userId))
+        && (!data.keys().hasAny(['remote_id']) || (data.remote_id is string && data.remote_id == passageId))
+        && (!data.keys().hasAny(['edition_code']) || (data.edition_code is string && data.edition_code.matches('^[A-Z0-9_-]{2,20}$')))
+        && (!data.keys().hasAny(['deleted']) || data.deleted == false)
+        && (!data.keys().hasAny(['verse_keys']) || isValidPassageVerseKeys(data));
+    }
+
+    // Valida tombstone de eliminación lógica (soft-delete) de un pasaje
+    function isValidPassageTombstone(data, userId, passageId) {
+      return data.get('deleted', false) == true
+        && (!data.keys().hasAny(['uid']) || (data.uid is string && data.uid == userId))
+        && (!data.keys().hasAny(['remote_id']) || (data.remote_id is string && data.remote_id == passageId));
+    }
+
+    // Impide resucitar documentos con deleted: true, alterar UID/remoteId/edition_code
+    // o que un cliente antiguo elimine el campo verse_keys existente.
+    function isPassageUpdateSafe() {
+      let oldData = resource.data;
+      let newData = request.resource.data;
+      return oldData.get('deleted', false) != true
+        && (!oldData.keys().hasAny(['uid']) || newData.get('uid', '') == oldData.uid)
+        && (!oldData.keys().hasAny(['remote_id']) || newData.get('remote_id', '') == oldData.remote_id)
+        && (!oldData.keys().hasAny(['edition_code']) || newData.get('edition_code', '') == oldData.edition_code)
+        && (!oldData.keys().hasAny(['verse_keys']) || newData.keys().hasAny(['verse_keys']));
+    }
+
     // ==================== PERFIL Y DATOS DEL USUARIO ====================
 
     match /users/{userId} {
@@ -150,7 +201,15 @@ service cloud.firestore {
         allow write: if isOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
       }
       match /passages/{passageId} {
-        allow read, write: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && (isValidPassageDocument(request.resource.data, userId, passageId)
+              || isValidPassageTombstone(request.resource.data, userId, passageId));
+        allow update: if isOwner(userId)
+          && isPassageUpdateSafe()
+          && (isValidPassageDocument(request.resource.data, userId, passageId)
+              || isValidPassageTombstone(request.resource.data, userId, passageId));
+        allow delete: if isOwner(userId);
       }
       match /history/{historyId} {
         allow read, write: if isOwner(userId);
