@@ -35,20 +35,27 @@ class ProfileRepository {
   final Database? _databaseOverride;
   final LegacyVerseIdResolver? _legacyResolver;
   final bool? _isAuthenticatedOverride;
+  final String? _uidOverride;
 
   ProfileRepository({
     DatabaseHelper? dbHelper,
     Database? databaseOverride,
     LegacyVerseIdResolver? legacyResolver,
     bool? isAuthenticatedOverride,
+    String? uidOverride,
   })  : _dbHelper = dbHelper ?? DatabaseHelper.instance,
         _databaseOverride = databaseOverride,
         _legacyResolver = legacyResolver,
-        _isAuthenticatedOverride = isAuthenticatedOverride;
+        _isAuthenticatedOverride = isAuthenticatedOverride,
+        _uidOverride = uidOverride;
 
   bool get _isAuthenticated =>
       _isAuthenticatedOverride ?? AuthService.instance.isSignedIn;
+  String? get _currentUid => _uidOverride ?? AuthService.instance.uid;
   FirestoreSyncService get _firestore => FirestoreSyncService.instance;
+
+  static String highlightsPrefsKeyForUid(String uid) => 'verbum_highlights_$uid';
+  static String notesPrefsKeyForUid(String uid) => 'verbum_notes_$uid';
 
   Future<Database?> _getDatabase() async =>
       _databaseOverride ?? await _dbHelper.database;
@@ -65,6 +72,11 @@ class ProfileRepository {
       await prefs.remove('verbum_history');
       await prefs.remove('verbum_highlights');
       await prefs.remove('verbum_notes');
+      final uid = _currentUid;
+      if (uid != null && uid.isNotEmpty) {
+        await prefs.remove(highlightsPrefsKeyForUid(uid));
+        await prefs.remove(notesPrefsKeyForUid(uid));
+      }
       await SyncQueueService.instance.clear(uid: AuthService.instance.uid);
       await _firestore.clearTombstones();
 
@@ -781,6 +793,316 @@ class ProfileRepository {
     }).toList();
   }
 
+  // ==================== PERSISTENCIA WEB (SHAREDPREFERENCES) CON VERSEIDENTITY ====================
+
+  /// Guarda un subrayado en SharedPreferences aislado por `uid`, usando `toExtendedMap()`
+  /// y `canonicalKey`. Garantiza un único subrayado activo por `(uid, canonicalKey)`
+  /// sin afectar otras ediciones ni registros históricos ambiguos (`canonical_key == null`).
+  Future<void> saveHighlightWeb(
+    UserHighlight highlight, {
+    required String uid,
+    String? remoteId,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
+      throw ArgumentError.value(uid, 'uid', 'El UID es obligatorio para aislar datos Web.');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = highlightsPrefsKeyForUid(cleanUid);
+    final existingList = List<String>.from(prefs.getStringList(key) ?? const []);
+
+    final nowIso = DateTime.now().toIso8601String();
+    final canonicalKey = highlight.canonicalKey;
+    final resolvedRemoteId = remoteId ??
+        (highlight.identity != null
+            ? highlight.identity!.remoteDocId('hl')
+            : 'hl_v_${highlight.versiculoId}');
+
+    final payload = Map<String, dynamic>.from(highlight.toExtendedMap())
+      ..['uid'] = cleanUid
+      ..['remote_id'] = resolvedRemoteId
+      ..['updated_at'] = nowIso;
+
+    existingList.removeWhere((raw) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final existingKey = m['canonical_key'] as String?;
+        if (canonicalKey != null && canonicalKey.isNotEmpty) {
+          return existingKey == canonicalKey;
+        }
+        return existingKey == null && m['versiculo_id'] == highlight.versiculoId;
+      } catch (_) {
+        return false;
+      }
+    });
+
+    existingList.add(jsonEncode(payload));
+    await prefs.setStringList(key, existingList);
+  }
+
+  /// Recupera el subrayado activo de un `uid` en SharedPreferences mediante `canonicalKey`
+  /// (aislado por UID y edición bíblica). Si hay [LegacyVerseIdResolver], intenta recuperar
+  /// únicamente registros históricos inequívocos sin mutar SharedPreferences ni asignar ambiguos.
+  Future<UserHighlight?> getHighlightByCanonicalKeyWeb(
+    String canonicalKey, {
+    required String uid,
+    bool includeLegacyGlobalFallback = false,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return null;
+
+    final prefs = await SharedPreferences.getInstance();
+    final rawEntries = <String>[
+      ...(prefs.getStringList(highlightsPrefsKeyForUid(cleanUid)) ?? const []),
+      if (includeLegacyGlobalFallback)
+        ...(prefs.getStringList('verbum_highlights') ?? const []),
+    ];
+
+    UserHighlight? directMatch;
+    final legacyCandidates = <UserHighlight>[];
+
+    for (final raw in rawEntries) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final entryUid = m['uid'] as String?;
+        if (entryUid != null && entryUid != cleanUid) continue;
+
+        final hl = UserHighlight.fromMap(m);
+        if (hl.canonicalKey == canonicalKey) {
+          directMatch = hl;
+        } else if (hl.canonicalKey == null) {
+          legacyCandidates.add(hl);
+        }
+      } catch (_) {}
+    }
+
+    if (directMatch != null) return directMatch;
+
+    final resolver = _legacyResolver;
+    if (resolver == null) return null;
+
+    final VerseIdentity target;
+    try {
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return null;
+    }
+
+    for (final candidate in legacyCandidates.reversed) {
+      final resolution = candidate.resolveIdentity(
+        resolver,
+        assumedSchemaVersion: 1,
+        assumedEditionCode: target.editionCode,
+      );
+      if ((resolution.status == VerseResolutionStatus.unambiguous ||
+              resolution.status == VerseResolutionStatus.valid) &&
+          resolution.resolved?.canonicalKey == target.canonicalKey) {
+        return candidate.applyResolution(resolution);
+      }
+    }
+    return null;
+  }
+
+  /// Recupera los subrayados de un capítulo en SharedPreferences aislados por `uid` y
+  /// `editionCode`, sin duplicados y protegiendo registros históricos ambiguos.
+  Future<List<UserHighlight>> getHighlightsForChapterWeb(
+    int libroId,
+    int capitulo, {
+    required String uid,
+    String editionCode = VerseIdentity.defaultEditionCode,
+    bool includeLegacyGlobalFallback = false,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return [];
+
+    final normEdition = editionCode.trim().toUpperCase();
+    final prefix = '$normEdition:$libroId:$capitulo:';
+
+    final prefs = await SharedPreferences.getInstance();
+    final rawEntries = <String>[
+      ...(prefs.getStringList(highlightsPrefsKeyForUid(cleanUid)) ?? const []),
+      if (includeLegacyGlobalFallback)
+        ...(prefs.getStringList('verbum_highlights') ?? const []),
+    ];
+
+    final byCanonicalKey = <String, UserHighlight>{};
+    final legacyCandidates = <UserHighlight>[];
+
+    for (final raw in rawEntries) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final entryUid = m['uid'] as String?;
+        if (entryUid != null && entryUid != cleanUid) continue;
+
+        final hl = UserHighlight.fromMap(m);
+        final key = hl.canonicalKey;
+        if (key != null && key.startsWith(prefix)) {
+          byCanonicalKey[key] = hl;
+        } else if (key == null) {
+          legacyCandidates.add(hl);
+        }
+      } catch (_) {}
+    }
+
+    final resolver = _legacyResolver;
+    if (resolver != null) {
+      for (final candidate in legacyCandidates.reversed) {
+        final resolution = candidate.resolveIdentity(
+          resolver,
+          assumedSchemaVersion: 1,
+          assumedEditionCode: normEdition,
+        );
+        final resolved = resolution.resolved;
+        if (resolved != null &&
+            (resolution.status == VerseResolutionStatus.unambiguous ||
+                resolution.status == VerseResolutionStatus.valid) &&
+            resolved.libroId == libroId &&
+            resolved.capitulo == capitulo &&
+            resolved.editionCode == normEdition &&
+            !byCanonicalKey.containsKey(resolved.canonicalKey)) {
+          byCanonicalKey[resolved.canonicalKey] =
+              candidate.applyResolution(resolution);
+        }
+      }
+    }
+
+    final result = byCanonicalKey.values.toList()
+      ..sort((a, b) => (a.versiculo ?? 0).compareTo(b.versiculo ?? 0));
+    return result;
+  }
+
+  /// Guarda una nota en SharedPreferences aislada por `uid`, usando `toExtendedMap()`.
+  /// Permite múltiples notas diferentes en el mismo versículo (`canonicalKey`).
+  Future<void> saveNoteWeb(
+    UserNote note, {
+    required String uid,
+    String? remoteId,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
+      throw ArgumentError.value(uid, 'uid', 'El UID es obligatorio para aislar datos Web.');
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = notesPrefsKeyForUid(cleanUid);
+    final existingList = List<String>.from(prefs.getStringList(key) ?? const []);
+
+    final payload = Map<String, dynamic>.from(note.toExtendedMap())
+      ..['uid'] = cleanUid
+      ..['remote_id'] = remoteId ?? IdGenerator.uuidV4();
+
+    existingList.add(jsonEncode(payload));
+    await prefs.setStringList(key, existingList);
+  }
+
+  /// Consulta todas las notas de un versículo en SharedPreferences aisladas por `uid`
+  /// y `canonicalKey` (edición incluida), recuperando históricos inequívocos vía
+  /// [LegacyVerseIdResolver] y conservando intactos los registros ambiguos.
+  Future<List<UserNote>> getNotesByCanonicalKeyWeb(
+    String canonicalKey, {
+    required String uid,
+    bool includeLegacyGlobalFallback = false,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final rawEntries = <String>[
+      ...(prefs.getStringList(notesPrefsKeyForUid(cleanUid)) ?? const []),
+      if (includeLegacyGlobalFallback)
+        ...(prefs.getStringList('verbum_notes') ?? const []),
+    ];
+
+    final results = <UserNote>[];
+    final legacyCandidates = <UserNote>[];
+
+    for (final raw in rawEntries) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final entryUid = m['uid'] as String?;
+        if (entryUid != null && entryUid != cleanUid) continue;
+
+        final note = UserNote.fromMap(m);
+        if (note.canonicalKey == canonicalKey) {
+          results.add(note);
+        } else if (note.canonicalKey == null) {
+          legacyCandidates.add(note);
+        }
+      } catch (_) {}
+    }
+
+    final resolver = _legacyResolver;
+    if (resolver != null) {
+      VerseIdentity? target;
+      try {
+        target = VerseIdentity.parseCanonicalKey(canonicalKey);
+      } catch (_) {
+        target = null;
+      }
+      if (target != null) {
+        for (final candidate in legacyCandidates) {
+          final resolution = candidate.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: target.editionCode,
+          );
+          if ((resolution.status == VerseResolutionStatus.unambiguous ||
+                  resolution.status == VerseResolutionStatus.valid) &&
+              resolution.resolved?.canonicalKey == target.canonicalKey) {
+            results.add(candidate.applyResolution(resolution));
+          }
+        }
+      }
+    }
+
+    results.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+    return results;
+  }
+
+  /// Recupera todas las notas de un `uid` en SharedPreferences, enriqueciendo en memoria
+  /// los registros históricos inequívocos y conservando intactos los ambiguos.
+  Future<List<UserNote>> getAllNotesWeb({
+    required String uid,
+    String editionCode = VerseIdentity.defaultEditionCode,
+    bool includeLegacyGlobalFallback = false,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return [];
+
+    final prefs = await SharedPreferences.getInstance();
+    final rawEntries = <String>[
+      ...(prefs.getStringList(notesPrefsKeyForUid(cleanUid)) ?? const []),
+      if (includeLegacyGlobalFallback)
+        ...(prefs.getStringList('verbum_notes') ?? const []),
+    ];
+
+    final resolver = _legacyResolver;
+    final notes = <UserNote>[];
+    for (final raw in rawEntries) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final entryUid = m['uid'] as String?;
+        if (entryUid != null && entryUid != cleanUid) continue;
+
+        final note = UserNote.fromMap(m);
+        if (note.canonicalKey == null && resolver != null) {
+          final resolution = note.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: editionCode,
+          );
+          notes.add(note.applyResolution(resolution));
+        } else {
+          notes.add(note);
+        }
+      } catch (_) {}
+    }
+
+    notes.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+    return notes;
+  }
+
   Future<void> addHighlight(
     int versiculoId,
     String color, {
@@ -788,12 +1110,18 @@ class ProfileRepository {
   }) async {
     if (!_isAuthenticated) return;
 
+    final uid = _currentUid;
     final prefs = await SharedPreferences.getInstance();
-    final existingList = prefs.getStringList('verbum_highlights') ?? [];
+    final prefsKey =
+        (uid != null && uid.isNotEmpty) ? highlightsPrefsKeyForUid(uid) : 'verbum_highlights';
+    final existingList = prefs.getStringList(prefsKey) ?? [];
     final alreadyHighlighted = existingList.any((s) {
       try {
         final m = jsonDecode(s) as Map<String, dynamic>;
-        return m['versiculo_id'] == versiculoId;
+        if (identity != null) {
+          return m['canonical_key'] == identity.canonicalKey;
+        }
+        return m['canonical_key'] == null && m['versiculo_id'] == versiculoId;
       } catch (_) {
         return false;
       }
@@ -805,7 +1133,23 @@ class ProfileRepository {
     final now = DateTime.now();
     final nowIso = now.toIso8601String();
     // Identificador determinista por versículo: evita duplicados al cambiar de color
-    final remoteId = 'hl_v_$versiculoId';
+    final remoteId = identity != null
+        ? identity.remoteDocId('hl')
+        : 'hl_v_$versiculoId';
+    final highlightModel = identity != null
+        ? UserHighlight.withIdentity(
+            perfilId: 1,
+            identity: identity,
+            versiculoId: versiculoId,
+            color: color,
+            fechaCreacion: now,
+          )
+        : UserHighlight(
+            perfilId: 1,
+            versiculoId: versiculoId,
+            color: color,
+            fechaCreacion: now,
+          );
     final hlMap = {
       'remote_id': remoteId,
       'perfil_id': 1,
@@ -818,39 +1162,34 @@ class ProfileRepository {
     final db = await _getDatabase();
     if (db != null) {
       try {
-        final highlightModel = identity != null
-            ? UserHighlight.withIdentity(
-                perfilId: 1,
-                identity: identity,
-                versiculoId: versiculoId,
-                color: color,
-                fechaCreacion: now,
-              )
-            : UserHighlight(
-                perfilId: 1,
-                versiculoId: versiculoId,
-                color: color,
-                fechaCreacion: now,
-              );
-        await saveHighlightSqlite(
-          highlightModel,
-          remoteId: identity != null ? identity.remoteDocId('hl') : remoteId,
-        );
+        await saveHighlightSqlite(highlightModel, remoteId: remoteId);
       } catch (e) {
         debugPrint('ProfileRepository addHighlight SQLite warning: $e');
       }
     }
 
-    existingList.removeWhere((s) {
-      try {
-        final m = jsonDecode(s) as Map<String, dynamic>;
-        return m['versiculo_id'] == versiculoId || m['remote_id'] == remoteId;
-      } catch (_) {
-        return false;
-      }
-    });
-    existingList.add(jsonEncode(hlMap));
-    await prefs.setStringList('verbum_highlights', existingList);
+    if (uid != null && uid.isNotEmpty) {
+      await saveHighlightWeb(highlightModel, uid: uid, remoteId: remoteId);
+    } else {
+      existingList.removeWhere((s) {
+        try {
+          final m = jsonDecode(s) as Map<String, dynamic>;
+          return m['versiculo_id'] == versiculoId || m['remote_id'] == remoteId;
+        } catch (_) {
+          return false;
+        }
+      });
+      existingList.add(jsonEncode(hlMap));
+      await prefs.setStringList('verbum_highlights', existingList);
+    }
+
+    // No enviar IDs legados ambiguos al almacenamiento remoto sin VerseIdentity explícita
+    if (identity == null && VerseIdentity.isLegacyIdAmbiguous(versiculoId)) {
+      debugPrint(
+        'ProfileRepository addHighlight: omitiendo envío remoto de ID legado ambiguo ($versiculoId).',
+      );
+      return;
+    }
 
     await _firestore.addHighlight(hlMap);
   }
@@ -879,6 +1218,17 @@ class ProfileRepository {
       debugPrint('ProfileRepository getHighlightsForChapter cloud warning: $e');
     }
 
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      final webHighlights = await getHighlightsForChapterWeb(
+        libroId,
+        capitulo,
+        uid: uid,
+        includeLegacyGlobalFallback: true,
+      );
+      if (webHighlights.isNotEmpty) return webHighlights;
+    }
+
     final prefs = await SharedPreferences.getInstance();
     final list = prefs.getStringList('verbum_highlights') ?? [];
     final primaryPrefix = libroId * 100000 + capitulo * 1000;
@@ -904,6 +1254,22 @@ class ProfileRepository {
     final now = DateTime.now();
     final nowIso = now.toIso8601String();
     final remoteId = IdGenerator.uuidV4();
+    final noteModel = identity != null
+        ? UserNote.withIdentity(
+            perfilId: 1,
+            identity: identity,
+            versiculoId: versiculoId,
+            contenido: contenido,
+            fechaCreacion: now,
+            fechaModificacion: now,
+          )
+        : UserNote(
+            perfilId: 1,
+            versiculoId: versiculoId,
+            contenido: contenido,
+            fechaCreacion: now,
+            fechaModificacion: now,
+          );
     final noteMap = {
       'remote_id': remoteId,
       'perfil_id': 1,
@@ -916,32 +1282,29 @@ class ProfileRepository {
     final db = await _getDatabase();
     if (db != null) {
       try {
-        final noteModel = identity != null
-            ? UserNote.withIdentity(
-                perfilId: 1,
-                identity: identity,
-                versiculoId: versiculoId,
-                contenido: contenido,
-                fechaCreacion: now,
-                fechaModificacion: now,
-              )
-            : UserNote(
-                perfilId: 1,
-                versiculoId: versiculoId,
-                contenido: contenido,
-                fechaCreacion: now,
-                fechaModificacion: now,
-              );
         await saveNoteSqlite(noteModel, remoteId: remoteId);
       } catch (e) {
         debugPrint('ProfileRepository addNote SQLite warning: $e');
       }
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    final list = prefs.getStringList('verbum_notes') ?? [];
-    list.add(jsonEncode(noteMap));
-    await prefs.setStringList('verbum_notes', list);
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      await saveNoteWeb(noteModel, uid: uid, remoteId: remoteId);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList('verbum_notes') ?? [];
+      list.add(jsonEncode(noteMap));
+      await prefs.setStringList('verbum_notes', list);
+    }
+
+    // No enviar IDs legados ambiguos al almacenamiento remoto sin VerseIdentity explícita
+    if (identity == null && VerseIdentity.isLegacyIdAmbiguous(versiculoId)) {
+      debugPrint(
+        'ProfileRepository addNote: omitiendo envío remoto de ID legado ambiguo ($versiculoId).',
+      );
+      return;
+    }
 
     unawaited(_firestore.addNote(noteMap));
   }
@@ -967,6 +1330,15 @@ class ProfileRepository {
       if (cloudNotes.isNotEmpty) return cloudNotes;
     } catch (e) {
       debugPrint('ProfileRepository getAllNotes cloud warning: $e');
+    }
+
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      final webNotes = await getAllNotesWeb(
+        uid: uid,
+        includeLegacyGlobalFallback: true,
+      );
+      if (webNotes.isNotEmpty) return webNotes;
     }
 
     final prefs = await SharedPreferences.getInstance();

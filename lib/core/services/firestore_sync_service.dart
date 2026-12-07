@@ -9,31 +9,102 @@ import '../../features/profile/models/user_annotation.dart';
 import '../../features/profile/models/user_profile.dart';
 import '../../features/bible/data/bible_initial_data.dart';
 import '../utils/id_generator.dart';
+import '../utils/legacy_verse_id_resolver.dart';
+import '../utils/verse_identity.dart';
 import 'auth_service.dart';
 import 'entitlement_service.dart';
 import 'sync_queue_service.dart';
 
+typedef FirestoreDocWriter = Future<void> Function(
+  String uid,
+  String collection,
+  String docId,
+  Map<String, dynamic> payload,
+);
+
+typedef FirestoreCollectionReader = Future<List<Map<String, dynamic>>> Function(
+  String uid,
+  String collection,
+);
+
 /// Servicio de sincronización offline-first con Cloud Firestore.
 /// Cada usuario posee su propio árbol: users/{uid}/...
 /// - Usa identificadores únicos (UUID / deterministas) para prevenir duplicados.
+/// - Integra [VerseIdentity] para notas y subrayados (aislamiento por UID y edición bíblica).
 /// - Encola operaciones fallidas en SyncQueueService para reintentos controlados.
 /// - Mantiene tombstones locales para que registros eliminados no reaparezcan.
 class FirestoreSyncService {
   static final FirestoreSyncService instance = FirestoreSyncService._();
-  FirestoreSyncService._();
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final SyncQueueService _queue = SyncQueueService.instance;
+  FirestoreSyncService._()
+      : _uidOverride = null,
+        _legacyResolver = null,
+        _docWriterOverride = null,
+        _collectionReaderOverride = null,
+        _queueOverride = null;
+
+  @visibleForTesting
+  FirestoreSyncService.forTesting({
+    required String? Function() uidProvider,
+    LegacyVerseIdResolver? legacyResolver,
+    FirestoreDocWriter? docWriter,
+    FirestoreCollectionReader? collectionReader,
+    SyncQueueService? queue,
+  })  : _uidOverride = uidProvider,
+        _legacyResolver = legacyResolver,
+        _docWriterOverride = docWriter,
+        _collectionReaderOverride = collectionReader,
+        _queueOverride = queue;
+
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
+  SyncQueueService get _queue => _queueOverride ?? SyncQueueService.instance;
+
+  final String? Function()? _uidOverride;
+  final LegacyVerseIdResolver? _legacyResolver;
+  final FirestoreDocWriter? _docWriterOverride;
+  final FirestoreCollectionReader? _collectionReaderOverride;
+  final SyncQueueService? _queueOverride;
 
   static const Duration _timeout = Duration(seconds: 10);
   static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
 
-  String? get _uid => AuthService.instance.uid;
-  bool get _hasUser => _uid != null;
+  String? get _uid => _uidOverride != null ? _uidOverride() : AuthService.instance.uid;
+  bool get _hasUser => _uid != null && _uid!.trim().isNotEmpty;
   String get _deletedPassagesKey => '$_deletedPassagesPrefix${_uid ?? 'anonymous'}';
 
   DocumentReference<Map<String, dynamic>> _userDoc() =>
       _db.collection('users').doc(_uid!);
+
+  Future<void> _writeCollectionDoc(
+    String collection,
+    String docId,
+    Map<String, dynamic> payload,
+  ) async {
+    final uid = _uid!;
+    if (_docWriterOverride != null) {
+      await _docWriterOverride(uid, collection, docId, payload);
+      return;
+    }
+    await _userDoc()
+        .collection(collection)
+        .doc(docId)
+        .set(payload, SetOptions(merge: true))
+        .timeout(_timeout);
+  }
+
+  Future<List<Map<String, dynamic>>> _readCollectionDocs(String collection) async {
+    final uid = _uid!;
+    if (_collectionReaderOverride != null) {
+      return await _collectionReaderOverride(uid, collection);
+    }
+    final snap = await _userDoc().collection(collection).get().timeout(_timeout);
+    return snap.docs.map((d) {
+      final data = Map<String, dynamic>.from(d.data());
+      data['remote_id'] = (data['remote_id'] as String?) ?? d.id;
+      data['id'] = (data['id'] as int?) ?? d.id.hashCode;
+      return data;
+    }).toList();
+  }
 
   /// Limpia claves reservadas de permisos que nunca deben escribirse desde cliente.
   Map<String, dynamic> _sanitizeProfilePreferences(Map<String, dynamic> prefs) =>
@@ -109,18 +180,10 @@ class FirestoreSyncService {
               .timeout(_timeout);
           break;
         case 'highlight':
-          await _userDoc()
-              .collection('highlights')
-              .doc(op.entityId)
-              .set(op.payload, SetOptions(merge: true))
-              .timeout(_timeout);
+          await _writeCollectionDoc('highlights', op.entityId, op.payload);
           break;
         case 'note':
-          await _userDoc()
-              .collection('notes')
-              .doc(op.entityId)
-              .set(op.payload, SetOptions(merge: true))
-              .timeout(_timeout);
+          await _writeCollectionDoc('notes', op.entityId, op.payload);
           break;
       }
     }, uid: _uid);
@@ -424,28 +487,102 @@ class FirestoreSyncService {
 
   // ==================== SUBRAYADOS ====================
 
-  Future<String> addHighlight(Map<String, dynamic> hlMap) async {
+  VerseIdentity? _extractWriteIdentity(
+    Map<String, dynamic> map,
+    VerseIdentity? explicitIdentity,
+  ) {
+    if (explicitIdentity != null) return explicitIdentity;
+    final rawKey = map['canonical_key'] as String?;
+    if (rawKey != null && rawKey.trim().isNotEmpty) {
+      try {
+        return VerseIdentity.parseCanonicalKey(rawKey);
+      } catch (_) {
+        return null;
+      }
+    }
+    final edition = map['edition_code'] as String?;
+    final libroId = map['libro_id'] as int?;
+    final capitulo = map['capitulo'] as int?;
+    final versiculo = map['versiculo'] as int?;
+    if (edition != null &&
+        libroId != null &&
+        capitulo != null &&
+        versiculo != null) {
+      try {
+        return VerseIdentity(
+          editionCode: edition,
+          libroId: libroId,
+          capitulo: capitulo,
+          versiculo: versiculo,
+          schemaVersion:
+              (map['schema_version'] as int?) ?? VerseIdentity.currentSchemaVersion,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  bool _isAmbiguousWithoutIdentity(
+    Map<String, dynamic> map,
+    VerseIdentity? identity,
+  ) {
+    if (identity != null) return false;
+    final rawId = map['versiculo_id'];
+    if (rawId is int && VerseIdentity.isLegacyIdAmbiguous(rawId)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Guarda un subrayado en `users/{uid}/highlights` utilizando identidad canónica.
+  /// - Usa un ID remoto determinista (`hl_<EDICION>_<libro>_<cap>_<vers>`) cuando hay [VerseIdentity],
+  ///   garantizando un único documento por versículo, edición y usuario.
+  /// - Bloquea la escritura y encolado de IDs legados ambiguos sin [VerseIdentity].
+  Future<String> addHighlight(
+    Map<String, dynamic> hlMap, {
+    VerseIdentity? identity,
+  }) async {
     if (!_hasUser) return '';
-    final versiculoId = hlMap['versiculo_id'];
-    final docId = (hlMap['remote_id'] as String?) ??
-        (versiculoId != null
-            ? 'hl_v_$versiculoId'
-            : IdGenerator.deterministicId(
-                'hl',
-                '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
-              ));
-    final payload = {
+
+    final resolvedIdentity = _extractWriteIdentity(hlMap, identity);
+    if (_isAmbiguousWithoutIdentity(hlMap, resolvedIdentity)) {
+      debugPrint(
+        'FirestoreSyncService addHighlight bloqueado: ID legado ambiguo (${hlMap['versiculo_id']}) sin VerseIdentity.',
+      );
+      return '';
+    }
+
+    final versiculoId = hlMap['versiculo_id'] ?? resolvedIdentity?.legacyNumericId;
+    final docId = resolvedIdentity != null
+        ? resolvedIdentity.remoteDocId('hl')
+        : ((hlMap['remote_id'] as String?) ??
+            (versiculoId != null
+                ? 'hl_v_$versiculoId'
+                : IdGenerator.deterministicId(
+                    'hl',
+                    '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
+                  )));
+
+    final payload = <String, dynamic>{
       ...hlMap,
+      'versiculo_id': ?versiculoId,
+      if (resolvedIdentity != null) ...{
+        'canonical_key': resolvedIdentity.canonicalKey,
+        'edition_code': resolvedIdentity.editionCode,
+        'schema_version': resolvedIdentity.schemaVersion,
+        'libro_id': resolvedIdentity.libroId,
+        'capitulo': resolvedIdentity.capitulo,
+        'versiculo': resolvedIdentity.versiculo,
+      },
+      'uid': _uid,
       'remote_id': docId,
       'updated_at': DateTime.now().toIso8601String(),
     };
 
     try {
-      await _userDoc()
-          .collection('highlights')
-          .doc(docId)
-          .set(payload, SetOptions(merge: true))
-          .timeout(_timeout);
+      await _writeCollectionDoc('highlights', docId, payload);
       return docId;
     } catch (e) {
       debugPrint('FirestoreSyncService addHighlight enqueued: $e');
@@ -461,33 +598,138 @@ class FirestoreSyncService {
     }
   }
 
-  Future<List<UserHighlight>> getHighlights({int? libroId, int? capitulo}) async {
-    if (!_hasUser) return [];
+  /// Recupera el subrayado de un versículo por `canonicalKey` dentro de `users/{uid}/highlights`.
+  /// - Aislado por UID y edición bíblica.
+  /// - Conserva registros históricos inequívocos (vía [LegacyVerseIdResolver]) y nunca asigna ambiguos.
+  Future<UserHighlight?> getHighlightByCanonicalKey(String canonicalKey) async {
+    if (!_hasUser) return null;
+    final VerseIdentity target;
     try {
-      final snap = await _userDoc()
-          .collection('highlights')
-          .get()
-          .timeout(_timeout);
-      final list = snap.docs.map((d) {
-        final data = Map<String, dynamic>.from(d.data());
-        data['id'] = (data['id'] as int?) ?? d.id.hashCode;
-        return UserHighlight.fromMap(data);
-      }).toList();
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return null;
+    }
+
+    try {
+      final docs = await _readCollectionDocs('highlights');
+      final legacyCandidates = <UserHighlight>[];
+
+      for (final data in docs) {
+        final docUid = data['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+
+        final hl = UserHighlight.fromMap(data);
+        if (hl.canonicalKey == target.canonicalKey) {
+          return hl;
+        }
+        if (hl.canonicalKey == null) {
+          legacyCandidates.add(hl);
+        }
+      }
+
+      final resolver = _legacyResolver;
+      if (resolver != null) {
+        for (final candidate in legacyCandidates) {
+          final resolution = candidate.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: target.editionCode,
+          );
+          if ((resolution.status == VerseResolutionStatus.unambiguous ||
+                  resolution.status == VerseResolutionStatus.valid) &&
+              resolution.resolved?.canonicalKey == target.canonicalKey) {
+            return candidate.applyResolution(resolution);
+          }
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('FirestoreSyncService getHighlightByCanonicalKey: $e');
+      return null;
+    }
+  }
+
+  Future<List<UserHighlight>> getHighlights({
+    int? libroId,
+    int? capitulo,
+    String editionCode = VerseIdentity.defaultEditionCode,
+  }) async {
+    if (!_hasUser) return [];
+    final normEdition = editionCode.trim().toUpperCase();
+
+    try {
+      final docs = await _readCollectionDocs('highlights');
+      final allHighlights = <UserHighlight>[];
+      for (final data in docs) {
+        final docUid = data['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+        allHighlights.add(UserHighlight.fromMap(data));
+      }
 
       if (libroId != null && capitulo != null) {
-        final primaryPrefix = libroId * 100000 + capitulo * 1000;
-        final legacyPrefix = libroId * 1000000 + capitulo * 1000;
-        final filtered = list.where((h) {
-          final vId = h.versiculoId;
-          if (vId >= primaryPrefix && vId < primaryPrefix + 1000) return true;
-          if (vId >= legacyPrefix && vId < legacyPrefix + 1000) return true;
-          return h.referencia != null && h.referencia!.contains(' $capitulo:');
-        }).toList();
-        filtered.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+        final prefix = '$normEdition:$libroId:$capitulo:';
+        final byCanonicalKey = <String, UserHighlight>{};
+        final legacyCandidates = <UserHighlight>[];
+
+        for (final h in allHighlights) {
+          final key = h.canonicalKey;
+          if (key != null) {
+            if (key.startsWith(prefix)) {
+              byCanonicalKey[key] = h;
+            }
+          } else {
+            legacyCandidates.add(h);
+          }
+        }
+
+        final resolver = _legacyResolver;
+        if (resolver != null) {
+          for (final candidate in legacyCandidates) {
+            final resolution = candidate.resolveIdentity(
+              resolver,
+              assumedSchemaVersion: 1,
+              assumedEditionCode: normEdition,
+            );
+            final resolved = resolution.resolved;
+            if (resolved != null &&
+                (resolution.status == VerseResolutionStatus.unambiguous ||
+                    resolution.status == VerseResolutionStatus.valid) &&
+                resolved.libroId == libroId &&
+                resolved.capitulo == capitulo &&
+                resolved.editionCode == normEdition &&
+                !byCanonicalKey.containsKey(resolved.canonicalKey)) {
+              byCanonicalKey[resolved.canonicalKey] =
+                  candidate.applyResolution(resolution);
+            }
+          }
+        } else {
+          final primaryPrefix = libroId * 100000 + capitulo * 1000;
+          for (final candidate in legacyCandidates) {
+            // Bloquear asignación de IDs legados ambiguos cuando no hay canonical_key
+            if (VerseIdentity.isLegacyIdAmbiguous(candidate.versiculoId)) {
+              continue;
+            }
+            if (candidate.versiculoId >= primaryPrefix &&
+                candidate.versiculoId < primaryPrefix + 1000) {
+              final vNum = candidate.versiculoId % 1000;
+              final key = '$normEdition:$libroId:$capitulo:$vNum';
+              byCanonicalKey.putIfAbsent(key, () => candidate);
+            }
+          }
+        }
+
+        final filtered = byCanonicalKey.values.toList()
+          ..sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
         return filtered;
       }
-      list.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
-      return list;
+
+      // Sin filtro de capítulo: devolver todos los de la edición o históricos intactos
+      final filteredAll = allHighlights.where((h) {
+        if (h.editionCode != null) return h.editionCode == normEdition;
+        return true;
+      }).toList()
+        ..sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+      return filteredAll;
     } catch (e) {
       debugPrint('FirestoreSyncService getHighlights: $e');
       return [];
@@ -496,25 +738,55 @@ class FirestoreSyncService {
 
   // ==================== NOTAS ====================
 
-  Future<String> addNote(Map<String, dynamic> noteMap) async {
+  /// Guarda una nota en `users/{uid}/notes` utilizando identidad canónica.
+  /// - Genera un ID remoto único y estable ante reintentos (conserva `remote_id` si existe
+  ///   o deriva un ID determinista a partir de identidad + contenido + fecha de creación).
+  /// - Bloquea la escritura y encolado de IDs legados ambiguos sin [VerseIdentity].
+  Future<String> addNote(
+    Map<String, dynamic> noteMap, {
+    VerseIdentity? identity,
+  }) async {
     if (!_hasUser) return '';
-    final docId = (noteMap['remote_id'] as String?) ??
-        IdGenerator.deterministicId(
-          'note',
-          '${noteMap['versiculo_id']}|${noteMap['contenido']}|${noteMap['fecha_creacion']}',
-        );
-    final payload = {
+
+    final resolvedIdentity = _extractWriteIdentity(noteMap, identity);
+    if (_isAmbiguousWithoutIdentity(noteMap, resolvedIdentity)) {
+      debugPrint(
+        'FirestoreSyncService addNote bloqueado: ID legado ambiguo (${noteMap['versiculo_id']}) sin VerseIdentity.',
+      );
+      return '';
+    }
+
+    final versiculoId = noteMap['versiculo_id'] ?? resolvedIdentity?.legacyNumericId;
+    final createdAt = (noteMap['fecha_creacion'] as String?) ??
+        DateTime.now().toIso8601String();
+    final rawRemoteId = noteMap['remote_id'] as String?;
+    final docId = (rawRemoteId != null && rawRemoteId.trim().isNotEmpty)
+        ? rawRemoteId.trim()
+        : IdGenerator.deterministicId(
+            'note',
+            '${resolvedIdentity?.canonicalKey ?? versiculoId}|${noteMap['contenido'] ?? ''}|$createdAt',
+          );
+
+    final payload = <String, dynamic>{
       ...noteMap,
+      'versiculo_id': ?versiculoId,
+      if (resolvedIdentity != null) ...{
+        'canonical_key': resolvedIdentity.canonicalKey,
+        'edition_code': resolvedIdentity.editionCode,
+        'schema_version': resolvedIdentity.schemaVersion,
+        'libro_id': resolvedIdentity.libroId,
+        'capitulo': resolvedIdentity.capitulo,
+        'versiculo': resolvedIdentity.versiculo,
+      },
+      'uid': _uid,
       'remote_id': docId,
-      'fecha_modificacion': DateTime.now().toIso8601String(),
+      'fecha_creacion': createdAt,
+      'fecha_modificacion':
+          (noteMap['fecha_modificacion'] as String?) ?? DateTime.now().toIso8601String(),
     };
 
     try {
-      await _userDoc()
-          .collection('notes')
-          .doc(docId)
-          .set(payload, SetOptions(merge: true))
-          .timeout(_timeout);
+      await _writeCollectionDoc('notes', docId, payload);
       return docId;
     } catch (e) {
       debugPrint('FirestoreSyncService addNote enqueued: $e');
@@ -530,18 +802,91 @@ class FirestoreSyncService {
     }
   }
 
-  Future<List<UserNote>> getNotes() async {
+  /// Recupera todas las notas de un versículo por `canonicalKey` dentro de `users/{uid}/notes`.
+  /// - Aislado por UID y edición bíblica.
+  /// - Recupera históricos inequívocos vía [LegacyVerseIdResolver] y jamás asigna ambiguos.
+  Future<List<UserNote>> getNotesByCanonicalKey(String canonicalKey) async {
     if (!_hasUser) return [];
+    final VerseIdentity target;
     try {
-      final snap = await _userDoc()
-          .collection('notes')
-          .get()
-          .timeout(_timeout);
-      final list = snap.docs.map((d) {
-        final data = Map<String, dynamic>.from(d.data());
-        data['id'] = (data['id'] as int?) ?? d.id.hashCode;
-        return UserNote.fromMap(data);
-      }).toList();
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return [];
+    }
+
+    try {
+      final docs = await _readCollectionDocs('notes');
+      final results = <UserNote>[];
+      final legacyCandidates = <UserNote>[];
+
+      for (final data in docs) {
+        final docUid = data['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+
+        final note = UserNote.fromMap(data);
+        if (note.canonicalKey == target.canonicalKey) {
+          results.add(note);
+        } else if (note.canonicalKey == null) {
+          legacyCandidates.add(note);
+        }
+      }
+
+      final resolver = _legacyResolver;
+      if (resolver != null) {
+        for (final candidate in legacyCandidates) {
+          final resolution = candidate.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: target.editionCode,
+          );
+          if ((resolution.status == VerseResolutionStatus.unambiguous ||
+                  resolution.status == VerseResolutionStatus.valid) &&
+              resolution.resolved?.canonicalKey == target.canonicalKey) {
+            results.add(candidate.applyResolution(resolution));
+          }
+        }
+      }
+
+      results.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+      return results;
+    } catch (e) {
+      debugPrint('FirestoreSyncService getNotesByCanonicalKey: $e');
+      return [];
+    }
+  }
+
+  Future<List<UserNote>> getNotes({String? editionCode}) async {
+    if (!_hasUser) return [];
+    final normEdition = editionCode?.trim().toUpperCase();
+
+    try {
+      final docs = await _readCollectionDocs('notes');
+      final resolver = _legacyResolver;
+      final list = <UserNote>[];
+
+      for (final data in docs) {
+        final docUid = data['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+
+        var note = UserNote.fromMap(data);
+        if (note.canonicalKey == null && resolver != null) {
+          final resolution = note.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: normEdition ?? VerseIdentity.defaultEditionCode,
+          );
+          note = note.applyResolution(resolution);
+        }
+
+        if (normEdition != null) {
+          if (note.editionCode == normEdition) {
+            list.add(note);
+          }
+        } else {
+          list.add(note);
+        }
+      }
+
       list.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
       return list;
     } catch (e) {
