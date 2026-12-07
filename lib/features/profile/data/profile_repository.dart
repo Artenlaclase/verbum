@@ -249,39 +249,91 @@ class ProfileRepository {
 
   // ==================== PASAJES GUARDADOS (REQUIERE SESIÓN) ====================
 
-  Future<List<SavedPassage>> getSavedPassages({String? etiqueta}) async {
+  Future<List<SavedPassage>> getSavedPassages({
+    String? etiqueta,
+    String? editionCode,
+  }) async {
     // Sin sesión activa no se muestran ni guardan pasajes
     if (!_isAuthenticated) return [];
+    final normEdition = editionCode?.trim().toUpperCase();
 
     // 1. Firestore
     try {
-      final cloudPassages = await _firestore.getSavedPassages(etiqueta: etiqueta);
+      final cloudPassages = await _firestore.getSavedPassages(
+        etiqueta: etiqueta,
+        editionCode: normEdition,
+      );
       if (cloudPassages.isNotEmpty) return cloudPassages;
     } catch (e) {
       debugPrint('ProfileRepository getSavedPassages Firestore fallback: $e');
     }
 
-    // 2. Respaldo local de la sesión activa
+    // 2. SQLite (cuando hay base local disponible)
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        final rows = await db.query(
+          'pasajes_guardados',
+          where: 'deleted_at IS NULL',
+          orderBy: 'fecha_guardado DESC, id DESC',
+        );
+        if (rows.isNotEmpty) {
+          var passages = rows.map((m) => SavedPassage.fromMap(m)).toList();
+          if (etiqueta != null && etiqueta != 'Todos') {
+            passages = passages.where((p) => p.etiqueta == etiqueta).toList();
+          }
+          if (normEdition != null) {
+            passages = passages.where((p) => p.editionCode == normEdition).toList();
+          }
+          return passages;
+        }
+      } catch (e) {
+        debugPrint('ProfileRepository getSavedPassages SQLite warning: $e');
+      }
+    }
+
+    // 3. Respaldo local Web (SharedPreferences)
     final prefs = await SharedPreferences.getInstance();
     final listJson = prefs.getStringList('verbum_saved_passages') ?? [];
-    final passages = listJson
+    var passages = listJson
         .map((str) => SavedPassage.fromMap(jsonDecode(str) as Map<String, dynamic>))
         .toList();
 
     if (etiqueta != null && etiqueta != 'Todos') {
-      return passages.where((p) => p.etiqueta == etiqueta).toList();
+      passages = passages.where((p) => p.etiqueta == etiqueta).toList();
+    }
+    if (normEdition != null) {
+      passages = passages.where((p) => p.editionCode == normEdition).toList();
     }
     return passages;
+  }
+
+  /// Localiza pasajes guardados en el Relicario cuya referencia canónica o rango incluya [canonicalKey].
+  Future<List<SavedPassage>> getPassagesByCanonicalKey(String canonicalKey) async {
+    if (!_isAuthenticated) return [];
+    final VerseIdentity target;
+    try {
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return [];
+    }
+    final all = await getSavedPassages(editionCode: target.editionCode);
+    return all.where((p) => p.containsIdentity(target)).toList();
   }
 
   Future<int> savePassage(SavedPassage passage) async {
     if (!_isAuthenticated) return -1;
 
-    // Validación de límite en repositorio (no solo visual)
-    final entitlement = await EntitlementService.instance.getCurrentEntitlement();
-    if (!entitlement.isCustodio) {
-      final existing = await getSavedPassages();
-      if (existing.length >= VerbumPlanLimits.maxFreePassages) {
+    final existing = await getSavedPassages();
+    final isEdit = passage.remoteId != null &&
+        passage.remoteId!.isNotEmpty &&
+        existing.any((p) => p.remoteId == passage.remoteId);
+
+    // Validación de límite en repositorio (solo para pasajes nuevos, nunca al editar uno existente)
+    if (!isEdit) {
+      final entitlement = await EntitlementService.instance.getCurrentEntitlement();
+      if (!entitlement.isCustodio &&
+          existing.length >= VerbumPlanLimits.maxFreePassages) {
         throw const PlanLimitExceededException(
           feature: 'pasajes guardados',
           limit: VerbumPlanLimits.maxFreePassages,
@@ -301,7 +353,7 @@ class ProfileRepository {
       updatedAt: now,
     );
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
         id = await db.insert(
@@ -325,11 +377,16 @@ class ProfileRepository {
         return false;
       }
     });
-    listJson.insert(0, jsonEncode(enriched.toMap()));
+    listJson.insert(0, jsonEncode(enriched.toExtendedMap()));
     await prefs.setStringList('verbum_saved_passages', listJson);
 
     unawaited(_firestore.savePassage(enriched));
     return id;
+  }
+
+  /// Edita un pasaje guardado existente conservando su `remoteId`, rango de versículos y clave canónica.
+  Future<int> updateSavedPassage(SavedPassage updated) async {
+    return savePassage(updated);
   }
 
   Future<void> deleteSavedPassage(int id, {String? remoteId}) async {
@@ -337,7 +394,7 @@ class ProfileRepository {
 
     String? resolvedRemoteId = remoteId;
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
         if (resolvedRemoteId == null || resolvedRemoteId.isEmpty) {
@@ -352,7 +409,15 @@ class ProfileRepository {
             resolvedRemoteId = rows.first['remote_id'] as String?;
           }
         }
-        await db.delete('pasajes_guardados', where: 'id = ?', whereArgs: [id]);
+        if (resolvedRemoteId != null && resolvedRemoteId.isNotEmpty) {
+          await db.delete(
+            'pasajes_guardados',
+            where: 'remote_id = ? OR id = ?',
+            whereArgs: [resolvedRemoteId, id],
+          );
+        } else {
+          await db.delete('pasajes_guardados', where: 'id = ?', whereArgs: [id]);
+        }
       } catch (e) {
         debugPrint('ProfileRepository deleteSavedPassage SQLite warning: $e');
       }

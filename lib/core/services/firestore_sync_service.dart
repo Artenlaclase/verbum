@@ -353,33 +353,39 @@ class FirestoreSyncService {
 
   // ==================== PASAJES GUARDADOS ====================
 
-  Future<List<SavedPassage>> getSavedPassages({String? etiqueta}) async {
+  Future<List<SavedPassage>> getSavedPassages({
+    String? etiqueta,
+    String? editionCode,
+  }) async {
     if (!_hasUser) return [];
+    final normEdition = editionCode?.trim().toUpperCase();
     try {
       // Intentar vaciar eliminaciones/cambios pendientes antes de leer
       await flushPendingOperations();
       final deletedIds = await _getDeletedPassageIds();
 
-      Query<Map<String, dynamic>> query = _userDoc().collection('passages');
-
-      if (etiqueta != null && etiqueta != 'Todos') {
-        query = query.where('etiqueta', isEqualTo: etiqueta);
-      } else {
-        query = query.orderBy('fecha_guardado', descending: true);
-      }
-
-      final snap = await query.get().timeout(_timeout);
+      final docs = await _readCollectionDocs('passages');
       final list = <SavedPassage>[];
-      for (final d in snap.docs) {
-        final data = Map<String, dynamic>.from(d.data());
+      for (final data in docs) {
+        final docId = (data['remote_id'] as String?) ?? '';
         // Respetar tanto tombstones locales como soft-delete remoto (multidispositivo)
-        if (data['deleted'] == true || deletedIds.contains(d.id)) {
-          await markPassageDeletedLocally(d.id);
+        if (data['deleted'] == true ||
+            (docId.isNotEmpty && deletedIds.contains(docId))) {
+          if (docId.isNotEmpty) {
+            await markPassageDeletedLocally(docId);
+          }
           continue;
         }
-        data['remote_id'] = d.id;
-        data['id'] = (data['id'] as int?) ?? int.tryParse(d.id) ?? d.id.hashCode;
-        list.add(SavedPassage.fromMap(data));
+        final passage = SavedPassage.fromMap(data);
+        if (etiqueta != null &&
+            etiqueta != 'Todos' &&
+            passage.etiqueta != etiqueta) {
+          continue;
+        }
+        if (normEdition != null && passage.editionCode != normEdition) {
+          continue;
+        }
+        list.add(passage);
       }
       list.sort((a, b) => b.fechaGuardado.compareTo(a.fechaGuardado));
       return list;
@@ -389,27 +395,40 @@ class FirestoreSyncService {
     return [];
   }
 
+  /// Localiza pasajes guardados en Firestore cuya referencia canónica o rango incluya [canonicalKey].
+  Future<List<SavedPassage>> getPassagesByCanonicalKey(String canonicalKey) async {
+    if (!_hasUser) return [];
+    final VerseIdentity target;
+    try {
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return [];
+    }
+    final all = await getSavedPassages(editionCode: target.editionCode);
+    return all.where((p) => p.containsIdentity(target)).toList();
+  }
+
   Future<String> savePassage(SavedPassage passage) async {
     if (!_hasUser) return '';
     final docId = (passage.remoteId != null && passage.remoteId!.isNotEmpty)
         ? passage.remoteId!
         : IdGenerator.deterministicId(
             'psg',
-            '${passage.libroId}|${passage.capituloInicio}|${passage.versiculoInicio}|${passage.fechaGuardado.toIso8601String()}',
+            '${passage.canonicalRangeKey}|${passage.fechaGuardado.toIso8601String()}',
           );
 
+    final nowIso = DateTime.now().toIso8601String();
     final payload = {
-      ...passage.copyWith(remoteId: docId, updatedAt: DateTime.now()).toMap(),
+      ...passage
+          .copyWith(remoteId: docId, updatedAt: DateTime.now())
+          .toExtendedMap(),
+      'uid': _uid,
       'remote_id': docId,
-      'updated_at': DateTime.now().toIso8601String(),
+      'updated_at': nowIso,
     };
 
     try {
-      await _userDoc()
-          .collection('passages')
-          .doc(docId)
-          .set(payload, SetOptions(merge: true))
-          .timeout(_timeout);
+      await _writeCollectionDoc('passages', docId, payload);
       return docId;
     } catch (e) {
       debugPrint('FirestoreSyncService savePassage enqueued: $e');
@@ -417,6 +436,7 @@ class FirestoreSyncService {
         uid: _uid,
         entityType: 'passage',
         entityId: docId,
+        canonicalKey: passage.canonicalStartKey,
         operation: 'upsert',
         payload: payload,
         errorMessage: e.toString(),
@@ -430,6 +450,7 @@ class FirestoreSyncService {
     await markPassageDeletedLocally(docId);
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final tombstonePayload = {
+      'uid': _uid,
       'remote_id': docId,
       'deleted': true,
       'deleted_at': nowIso,
@@ -437,11 +458,7 @@ class FirestoreSyncService {
     };
     try {
       // Soft-delete persistente en Firestore para garantizar propagación multidispositivo
-      await _userDoc()
-          .collection('passages')
-          .doc(docId)
-          .set(tombstonePayload, SetOptions(merge: true))
-          .timeout(_timeout);
+      await _writeCollectionDoc('passages', docId, tombstonePayload);
     } catch (e) {
       debugPrint('FirestoreSyncService deletePassage enqueued: $e');
       await _queue.enqueue(

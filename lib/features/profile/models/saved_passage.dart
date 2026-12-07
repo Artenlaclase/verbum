@@ -1,3 +1,5 @@
+import '../../../core/utils/verse_identity.dart';
+
 class SavedPassage {
   final int? id;
   final String? remoteId;
@@ -17,6 +19,12 @@ class SavedPassage {
   final DateTime? updatedAt;
   final String? notas;
 
+  // Campos de identidad bíblica canónica y edición (Verbum 2.0 / C6)
+  final String editionCode;
+  final int schemaVersion;
+  final String? _canonicalStartKey;
+  final String? _canonicalEndKey;
+
   const SavedPassage({
     this.id,
     this.remoteId,
@@ -35,7 +43,54 @@ class SavedPassage {
     required this.fechaGuardado,
     this.updatedAt,
     this.notas,
-  });
+    this.editionCode = VerseIdentity.defaultEditionCode,
+    this.schemaVersion = VerseIdentity.currentSchemaVersion,
+    String? canonicalStartKey,
+    String? canonicalEndKey,
+  })  : _canonicalStartKey = canonicalStartKey,
+        _canonicalEndKey = canonicalEndKey;
+
+  /// Identidad canónica del versículo inicial del pasaje.
+  VerseIdentity get startIdentity => VerseIdentity(
+        editionCode: editionCode,
+        libroId: libroId,
+        capitulo: capituloInicio,
+        versiculo: versiculoInicio,
+        schemaVersion: schemaVersion,
+      );
+
+  /// Identidad canónica del versículo final del pasaje (igual al inicial si es un solo versículo).
+  VerseIdentity get endIdentity => VerseIdentity(
+        editionCode: editionCode,
+        libroId: libroId,
+        capitulo: capituloFin ?? capituloInicio,
+        versiculo: versiculoFin ?? versiculoInicio,
+        schemaVersion: schemaVersion,
+      );
+
+  String get canonicalStartKey =>
+      _canonicalStartKey ?? startIdentity.canonicalKey;
+
+  String get canonicalEndKey => _canonicalEndKey ?? endIdentity.canonicalKey;
+
+  bool get isRange => canonicalEndKey != canonicalStartKey;
+
+  String get canonicalRangeKey =>
+      isRange ? '$canonicalStartKey..$canonicalEndKey' : canonicalStartKey;
+
+  /// Indica si un versículo ([target]) pertenece a la misma edición/libro y cae dentro
+  /// del rango cubierto por este pasaje (incluyendo pasajes de varios versículos o capítulos).
+  bool containsIdentity(VerseIdentity target) {
+    final start = startIdentity;
+    final end = endIdentity;
+    if (target.editionCode != start.editionCode || target.libroId != start.libroId) {
+      return false;
+    }
+    final targetPos = (target.capitulo * 1000) + target.versiculo;
+    final startPos = (start.capitulo * 1000) + start.versiculo;
+    final endPos = (end.capitulo * 1000) + end.versiculo;
+    return targetPos >= startPos && targetPos <= endPos;
+  }
 
   SavedPassage copyWith({
     int? id,
@@ -55,6 +110,10 @@ class SavedPassage {
     DateTime? fechaGuardado,
     DateTime? updatedAt,
     String? notas,
+    String? editionCode,
+    int? schemaVersion,
+    String? canonicalStartKey,
+    String? canonicalEndKey,
   }) {
     return SavedPassage(
       id: id ?? this.id,
@@ -74,6 +133,10 @@ class SavedPassage {
       fechaGuardado: fechaGuardado ?? this.fechaGuardado,
       updatedAt: updatedAt ?? this.updatedAt,
       notas: notas ?? this.notas,
+      editionCode: editionCode ?? this.editionCode,
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+      canonicalStartKey: canonicalStartKey ?? _canonicalStartKey,
+      canonicalEndKey: canonicalEndKey ?? _canonicalEndKey,
     );
   }
 
@@ -84,6 +147,7 @@ class SavedPassage {
     return referenciaInicio;
   }
 
+  /// Contrato de persistencia existente (compatible con la tabla SQLite `pasajes_guardados`).
   Map<String, dynamic> toMap() {
     return {
       if (id != null) 'id': id,
@@ -105,7 +169,26 @@ class SavedPassage {
     };
   }
 
+  /// Serialización extendida con edición bíblica, versión de esquema y claves canónicas de inicio/fin.
+  Map<String, dynamic> toExtendedMap() {
+    return {
+      ...toMap(),
+      'edition_code': startIdentity.editionCode,
+      'schema_version': schemaVersion,
+      'canonical_start_key': canonicalStartKey,
+      'canonical_end_key': canonicalEndKey,
+      if (notas != null) 'notas': notas,
+    };
+  }
+
   factory SavedPassage.fromMap(Map<String, dynamic> map) {
+    final rawStartKey = map['canonical_start_key'] as String?;
+    final rawEndKey = map['canonical_end_key'] as String?;
+    final edition =
+        (map['edition_code'] as String?) ?? VerseIdentity.defaultEditionCode;
+    final version =
+        (map['schema_version'] as int?) ?? VerseIdentity.currentSchemaVersion;
+
     return SavedPassage(
       id: map['id'] as int?,
       remoteId: map['remote_id'] as String?,
@@ -128,6 +211,10 @@ class SavedPassage {
           ? DateTime.tryParse(map['updated_at'] as String)
           : null,
       notas: map['notas'] as String?,
+      editionCode: edition,
+      schemaVersion: version,
+      canonicalStartKey: rawStartKey,
+      canonicalEndKey: rawEndKey,
     );
   }
 }

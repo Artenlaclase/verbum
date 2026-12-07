@@ -6,11 +6,39 @@ import '../../../core/providers/auth_providers.dart';
 import '../../../core/services/share_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/presentation/auth_screen.dart';
+import '../../bible/data/bible_initial_data.dart';
+import '../../bible/presentation/chapter_reader_screen.dart';
 import '../../bible/presentation/search_screen.dart';
+import '../models/saved_passage.dart';
 
 
 class SavedPassagesScreen extends ConsumerWidget {
   const SavedPassagesScreen({super.key});
+
+  /// Navega directamente al libro y capítulo exactos del pasaje usando su identidad canónica
+  /// (`startIdentity`), con respaldo a búsqueda textual solo si el libro no existe en el índice.
+  static void openPassageInBible(BuildContext context, SavedPassage passage) {
+    final start = passage.startIdentity;
+    final matchingBooks = BibleInitialData.books.where((b) => b.id == start.libroId);
+    if (matchingBooks.isNotEmpty) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChapterReaderScreen(
+            book: matchingBooks.first,
+            chapter: start.capitulo,
+          ),
+        ),
+      );
+    } else {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SearchScreen(initialQuery: passage.referenciaInicio),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -216,6 +244,15 @@ class SavedPassagesScreen extends ConsumerWidget {
                                         fontSize: 14,
                                       ),
                                     ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      p.editionCode,
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.grey,
+                                      ),
+                                    ),
                                   ],
                                 ),
                                 Row(
@@ -232,11 +269,16 @@ class SavedPassagesScreen extends ConsumerWidget {
                                       },
                                     ),
                                     IconButton(
+                                      icon: const Icon(Icons.edit_outlined, size: 18),
+                                      tooltip: 'Editar pasaje',
+                                      onPressed: () => _showEditPassageDialog(context, ref, p),
+                                    ),
+                                    IconButton(
                                       icon: const Icon(Icons.copy_rounded, size: 18),
                                       tooltip: 'Copiar',
                                       onPressed: () {
                                         Clipboard.setData(ClipboardData(
-                                          text: '"${p.textoSnapshot}" (${p.referenciaCompleta} RVR09)',
+                                          text: '"${p.textoSnapshot}" (${p.referenciaCompleta} ${p.editionCode})',
                                         ));
                                         ScaffoldMessenger.of(context).showSnackBar(
                                           const SnackBar(content: Text('Copiado al portapapeles')),
@@ -305,14 +347,7 @@ class SavedPassagesScreen extends ConsumerWidget {
                             Align(
                               alignment: Alignment.centerRight,
                               child: TextButton.icon(
-                                onPressed: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => SearchScreen(initialQuery: p.referenciaInicio),
-                                    ),
-                                  );
-                                },
+                                onPressed: () => openPassageInBible(context, p),
                                 icon: const Icon(Icons.menu_book_rounded, size: 14),
                                 label: const Text('Abrir en la Biblia', style: TextStyle(fontSize: 12)),
                               ),
@@ -328,6 +363,92 @@ class SavedPassagesScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+
+  void _showEditPassageDialog(
+    BuildContext context,
+    WidgetRef ref,
+    SavedPassage passage,
+  ) {
+    final titleController = TextEditingController(text: passage.titulo ?? '');
+    final notesController = TextEditingController(text: passage.notas ?? '');
+    String selectedTag = passage.etiqueta;
+    const tags = ['Fe', 'Oración', 'Consuelo', 'Esperanza', 'Gratitud', 'Amor', 'Paz', 'Sabiduría'];
+
+    showDialog(
+      context: context,
+      builder: (dCtx) {
+        return StatefulBuilder(
+          builder: (dCtx, setDState) {
+            return AlertDialog(
+              title: Text('Editar ${passage.referenciaCompleta}'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: titleController,
+                      decoration: const InputDecoration(
+                        labelText: 'Título',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: tags.contains(selectedTag) ? selectedTag : tags.first,
+                      decoration: const InputDecoration(
+                        labelText: 'Etiqueta',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: tags
+                          .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDState(() => selectedTag = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: notesController,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'Notas personales',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dCtx),
+                  child: const Text('Cancelar'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final repo = ref.read(profileRepositoryProvider);
+                    final updated = passage.copyWith(
+                      titulo: titleController.text.trim().isEmpty
+                          ? null
+                          : titleController.text.trim(),
+                      etiqueta: selectedTag,
+                      notas: notesController.text.trim().isEmpty
+                          ? null
+                          : notesController.text.trim(),
+                    );
+                    await repo.updateSavedPassage(updated);
+                    ref.invalidate(savedPassagesProvider);
+                    if (dCtx.mounted) Navigator.pop(dCtx);
+                  },
+                  child: const Text('Guardar cambios'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }
