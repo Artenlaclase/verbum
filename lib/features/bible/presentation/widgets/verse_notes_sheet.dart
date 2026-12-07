@@ -279,6 +279,7 @@ class VerseNotesSheet extends ConsumerWidget {
                   );
                 }
                 ref.invalidate(notesForVerseProvider(identity));
+                ref.invalidate(allNotesProvider);
                 ref.invalidate(readingStatsProvider);
                 if (dCtx.mounted) Navigator.pop(dCtx);
                 if (context.mounted) {
@@ -339,6 +340,7 @@ class VerseNotesSheet extends ConsumerWidget {
     final identity = verse.identity;
     await profileRepo.deleteNote(remoteId: remoteId, identity: identity);
     ref.invalidate(notesForVerseProvider(identity));
+    ref.invalidate(allNotesProvider);
     ref.invalidate(readingStatsProvider);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

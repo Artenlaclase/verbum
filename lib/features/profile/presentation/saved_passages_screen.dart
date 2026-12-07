@@ -10,6 +10,7 @@ import '../../bible/data/bible_initial_data.dart';
 import '../../bible/presentation/chapter_reader_screen.dart';
 import '../../bible/presentation/search_screen.dart';
 import '../models/saved_passage.dart';
+import 'my_notes_screen.dart';
 
 
 class SavedPassagesScreen extends ConsumerWidget {
@@ -118,23 +119,33 @@ class SavedPassagesScreen extends ConsumerWidget {
 
     final tags = ['Todos', 'Fe', 'Oración', 'Consuelo', 'Esperanza', 'Gratitud', 'Amor', 'Paz', 'Sabiduría'];
 
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded),
-          tooltip: 'Volver a Inicio',
-          onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
-            } else {
-              ref.read(homeTabIndexProvider.notifier).setTab(0);
-            }
-          },
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded),
+            tooltip: 'Volver a Inicio',
+            onPressed: () {
+              if (Navigator.of(context).canPop()) {
+                Navigator.of(context).pop();
+              } else {
+                ref.read(homeTabIndexProvider.notifier).setTab(0);
+              }
+            },
+          ),
+          title: const Text('Relicario'),
+          bottom: const TabBar(
+            tabs: [
+              Tab(icon: Icon(Icons.bookmark_added_rounded, size: 18), text: 'Pasajes'),
+              Tab(icon: Icon(Icons.sticky_note_2_outlined, size: 18), text: 'Mis notas'),
+            ],
+          ),
         ),
-        title: const Text('Mis Pasajes Guardados'),
-      ),
-      body: Column(
-        children: [
+        body: TabBarView(
+          children: [
+            Column(
+              children: [
           // Chips de filtro por etiquetas
           SizedBox(
             height: 48,
@@ -362,6 +373,10 @@ class SavedPassagesScreen extends ConsumerWidget {
             ),
           ),
         ],
+      ),
+      const MyNotesListView(),
+    ],
+  ),
       ),
     );
   }

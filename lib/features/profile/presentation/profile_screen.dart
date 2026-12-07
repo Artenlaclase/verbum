@@ -8,6 +8,7 @@ import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/liturgical_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
+import 'my_notes_screen.dart';
 import '../../forum/presentation/forum_screen.dart';
 import '../models/user_profile.dart';
 
@@ -219,6 +220,31 @@ class ProfileScreen extends ConsumerWidget {
                         return;
                       }
                       ref.read(homeTabIndexProvider.notifier).setTab(3);
+                    },
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.sticky_note_2_outlined, color: LiturgicalColors.morado),
+                    title: const Text('Mis notas', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      isAuthenticated
+                          ? 'Apuntes y reflexiones personales por versículo'
+                          : 'Inicia sesión para consultar tus notas personales',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      if (!isAuthenticated) {
+                        _promptSignInForFeature(
+                          context,
+                          ref,
+                          'Para consultar y gestionar tus notas personales necesitas iniciar sesión.',
+                        );
+                        return;
+                      }
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const MyNotesScreen()),
+                      );
                     },
                   ),
                   const Divider(height: 1),

@@ -90,6 +90,13 @@ final notesForVerseProvider =
   return repo.getNotesForVerse(identity);
 });
 
+// Todas las notas personales del usuario (separadas de las observaciones de pasajes guardados)
+final allNotesProvider = FutureProvider<List<UserNote>>((ref) async {
+  ref.watch(authStateProvider);
+  final repo = ref.watch(profileRepositoryProvider);
+  return repo.getAllNotes();
+});
+
 // Notifier para filtro de etiquetas de pasajes
 class SelectedTagNotifier extends Notifier<String> {
   @override

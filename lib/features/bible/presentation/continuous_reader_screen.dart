@@ -875,6 +875,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                     identity: verse.identity,
                   );
                   ref.invalidate(notesForVerseProvider(verse.identity));
+                  ref.invalidate(allNotesProvider);
                   ref.invalidate(readingStatsProvider);
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
