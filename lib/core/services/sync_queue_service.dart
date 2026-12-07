@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -55,6 +56,7 @@ class SyncOperation {
   final String operation; // upsert, delete
   final Map<String, dynamic> payload;
   final int retryCount;
+  final int revision;
   final bool isDeadLetter;
   final bool isAmbiguousLegacy;
   final String? lastError;
@@ -70,6 +72,7 @@ class SyncOperation {
     required this.operation,
     required this.payload,
     this.retryCount = 0,
+    this.revision = 1,
     this.isDeadLetter = false,
     this.isAmbiguousLegacy = false,
     this.lastError,
@@ -88,6 +91,7 @@ class SyncOperation {
     String? operation,
     Map<String, dynamic>? payload,
     int? retryCount,
+    int? revision,
     bool? isDeadLetter,
     bool? isAmbiguousLegacy,
     String? lastError,
@@ -102,6 +106,7 @@ class SyncOperation {
       operation: operation ?? this.operation,
       payload: payload ?? this.payload,
       retryCount: retryCount ?? this.retryCount,
+      revision: revision ?? this.revision,
       isDeadLetter: isDeadLetter ?? this.isDeadLetter,
       isAmbiguousLegacy: isAmbiguousLegacy ?? this.isAmbiguousLegacy,
       lastError: lastError,
@@ -119,6 +124,7 @@ class SyncOperation {
         'operation': operation,
         'payload': payload,
         'retry_count': retryCount,
+        'revision': revision,
         'is_dead_letter': isDeadLetter,
         'is_ambiguous_legacy': isAmbiguousLegacy,
         'last_error': lastError,
@@ -148,6 +154,7 @@ class SyncOperation {
       operation: map['operation'] as String? ?? 'upsert',
       payload: payload,
       retryCount: map['retry_count'] as int? ?? 0,
+      revision: map['revision'] as int? ?? 1,
       isDeadLetter: map['is_dead_letter'] as bool? ?? false,
       isAmbiguousLegacy: ambiguous,
       lastError: map['last_error'] as String?,
@@ -172,10 +179,38 @@ class SyncQueueService {
   static const int maxRetries = 5;
 
   final ValueNotifier<SyncState> state = ValueNotifier(SyncState.initial());
-  bool _isFlushing = false;
+  final Map<String, Future<void>> _uidMutationLocks = <String, Future<void>>{};
+  final Set<String> _flushingUids = <String>{};
 
-  String _keyFor(String? uid) =>
-      '$_prefsKeyPrefix${(uid != null && uid.isNotEmpty) ? uid : 'anonymous'}';
+  String _normalizeUid(String? uid) =>
+      (uid != null && uid.isNotEmpty) ? uid : 'anonymous';
+
+  String _keyFor(String? uid) => '$_prefsKeyPrefix${_normalizeUid(uid)}';
+
+  /// Serializa exclusivamente las mutaciones locales en SharedPreferences para [uid],
+  /// sin mantener el bloqueo durante llamadas de red ni interferir con otros usuarios.
+  Future<T> _runSerializedForUid<T>(
+    String uid,
+    Future<T> Function() action,
+  ) {
+    final previous = _uidMutationLocks[uid] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = previous.catchError((_) {}).then((_) async {
+      try {
+        final result = await action();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _uidMutationLocks[uid] = next;
+    next.whenComplete(() {
+      if (identical(_uidMutationLocks[uid], next)) {
+        _uidMutationLocks.remove(uid);
+      }
+    });
+    return completer.future;
+  }
 
   Future<List<SyncOperation>> loadQueue({String? uid}) async {
     try {
@@ -253,128 +288,142 @@ class SyncQueueService {
       normalizedPayload,
     );
 
-    final queue = await loadQueue(uid: effectiveUid);
-    final now = DateTime.now();
-
-    final existingIdx = queue.indexWhere((op) {
-      if (op.entityType != entityType) return false;
-      if (op.entityId == effectiveEntityId) return true;
-      if (entityType == 'highlight' &&
-          effectiveCanonicalKey != null &&
-          op.canonicalKey == effectiveCanonicalKey) {
-        return true;
-      }
-      return false;
-    });
-
     final effectiveError = isAmbiguous
         ? (errorMessage ??
             'Operación histórica ambigua conservada sin ejecución automática.')
         : errorMessage;
 
-    if (existingIdx >= 0) {
-      final existing = queue[existingIdx];
+    await _runSerializedForUid(effectiveUid, () async {
+      final queue = await loadQueue(uid: effectiveUid);
+      final now = DateTime.now();
 
-      // En pasajes: una eliminación pendiente prevalece sobre cualquier upsert tardío,
-      // y un upsert antiguo (updated_at anterior) nunca puede sobrescribir uno más reciente
-      // ni restaurar versículos ya retirados.
-      if (entityType == 'passage' && operation == 'upsert') {
-        if (existing.operation == 'delete') {
-          return;
+      final existingIdx = queue.indexWhere((op) {
+        if (op.entityType != entityType) return false;
+        if (op.entityId == effectiveEntityId) return true;
+        if (entityType == 'highlight' &&
+            effectiveCanonicalKey != null &&
+            op.canonicalKey == effectiveCanonicalKey) {
+          return true;
         }
-        final existingTs = DateTime.tryParse(
-          existing.payload['updated_at']?.toString() ?? '',
-        );
-        final incomingTs = DateTime.tryParse(
-          normalizedPayload['updated_at']?.toString() ?? '',
-        );
-        if (existingTs != null &&
-            incomingTs != null &&
-            incomingTs.isBefore(existingTs)) {
-          return;
-        }
-      }
+        return false;
+      });
 
-      queue[existingIdx] = existing.copyWith(
-        canonicalKey: effectiveCanonicalKey,
-        operation: operation,
-        payload: normalizedPayload,
-        isDeadLetter: false,
-        isAmbiguousLegacy: isAmbiguous,
-        retryCount: 0,
-        lastError: effectiveError,
-        updatedAt: now,
-      );
-    } else {
-      queue.add(
-        SyncOperation(
-          id: IdGenerator.uuidV4(),
-          uid: effectiveUid,
-          entityType: entityType,
-          entityId: effectiveEntityId,
+      if (existingIdx >= 0) {
+        final existing = queue[existingIdx];
+
+        // En pasajes: una eliminación pendiente prevalece sobre cualquier upsert tardío,
+        // y un upsert antiguo (updated_at anterior) nunca puede sobrescribir uno más reciente
+        // ni restaurar versículos ya retirados.
+        if (entityType == 'passage' && operation == 'upsert') {
+          if (existing.operation == 'delete') {
+            return;
+          }
+          final existingTs = DateTime.tryParse(
+            existing.payload['updated_at']?.toString() ?? '',
+          );
+          final incomingTs = DateTime.tryParse(
+            normalizedPayload['updated_at']?.toString() ?? '',
+          );
+          if (existingTs != null &&
+              incomingTs != null &&
+              incomingTs.isBefore(existingTs)) {
+            return;
+          }
+        }
+
+        queue[existingIdx] = existing.copyWith(
           canonicalKey: effectiveCanonicalKey,
           operation: operation,
           payload: normalizedPayload,
+          revision: existing.revision + 1,
+          isDeadLetter: false,
           isAmbiguousLegacy: isAmbiguous,
+          retryCount: 0,
           lastError: effectiveError,
-          createdAt: now,
           updatedAt: now,
-        ),
-      );
-    }
+        );
+      } else {
+        queue.add(
+          SyncOperation(
+            id: IdGenerator.uuidV4(),
+            uid: effectiveUid,
+            entityType: entityType,
+            entityId: effectiveEntityId,
+            canonicalKey: effectiveCanonicalKey,
+            operation: operation,
+            payload: normalizedPayload,
+            revision: 1,
+            isAmbiguousLegacy: isAmbiguous,
+            lastError: effectiveError,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+      }
 
-    await _saveQueue(queue, uid: effectiveUid);
-    final deadCount = queue.where((op) => op.isDeadLetter).length;
-    final ambigCount =
-        queue.where((op) => !op.isDeadLetter && op.requiresManualReview).length;
-    state.value = SyncState(
-      status: effectiveError != null
-          ? SyncStatusKind.error
-          : SyncStatusKind.pending,
-      pendingCount: queue.length - deadCount - ambigCount,
-      deadLetterCount: deadCount,
-      ambiguousCount: ambigCount,
-      lastError: effectiveError,
-      lastSyncedAt: state.value.lastSyncedAt,
-    );
+      await _saveQueue(queue, uid: effectiveUid);
+      final deadCount = queue.where((op) => op.isDeadLetter).length;
+      final ambigCount =
+          queue.where((op) => !op.isDeadLetter && op.requiresManualReview).length;
+      state.value = SyncState(
+        status: effectiveError != null
+            ? SyncStatusKind.error
+            : SyncStatusKind.pending,
+        pendingCount: queue.length - deadCount - ambigCount,
+        deadLetterCount: deadCount,
+        ambiguousCount: ambigCount,
+        lastError: effectiveError,
+        lastSyncedAt: state.value.lastSyncedAt,
+      );
+    });
   }
 
   /// Reactiva operaciones en estado `isDeadLetter` para reintentarlas al recuperar conectividad.
   /// Nunca reactiva operaciones marcadas como históricas ambiguas (`requiresManualReview`).
   Future<int> retryDeadLetters({String? uid}) async {
-    final queue = await loadQueue(uid: uid);
-    int reactivated = 0;
-    final updated = queue.map((op) {
-      if (op.isDeadLetter && !op.requiresManualReview) {
-        reactivated++;
-        return op.copyWith(
-          isDeadLetter: false,
-          retryCount: 0,
-          updatedAt: DateTime.now(),
-        );
+    final effectiveUid = _normalizeUid(uid);
+    return _runSerializedForUid(effectiveUid, () async {
+      final queue = await loadQueue(uid: effectiveUid);
+      int reactivated = 0;
+      final updated = queue.map((op) {
+        if (op.isDeadLetter && !op.requiresManualReview) {
+          reactivated++;
+          return op.copyWith(
+            isDeadLetter: false,
+            retryCount: 0,
+            revision: op.revision + 1,
+            updatedAt: DateTime.now(),
+          );
+        }
+        return op;
+      }).toList();
+      if (reactivated > 0) {
+        await _saveQueue(updated, uid: effectiveUid);
       }
-      return op;
-    }).toList();
-    if (reactivated > 0) {
-      await _saveQueue(updated, uid: uid);
-    }
-    return reactivated;
+      return reactivated;
+    });
   }
 
   /// Procesa la cola pendiente del usuario [uid] usando un ejecutor inyectado.
-  /// Conserva intactas tanto las operaciones `isDeadLetter` como las históricas ambiguas
-  /// (`requiresManualReview`) sin ejecutarlas automáticamente.
+  /// - Impide `flush` simultáneos para el mismo [uid] sin bloquear otros usuarios.
+  /// - Ejecuta [executor] fuera del bloqueo local para permitir `enqueue` concurrentes.
+  /// - Elimina o actualiza únicamente la revisión exacta (`id` + `revision`) sincronizada,
+  ///   preservando operaciones nuevas o ediciones realizadas durante la llamada de red.
+  /// - Conserva intactas tanto las operaciones `isDeadLetter` como las históricas ambiguas.
   Future<int> flush(
     Future<void> Function(SyncOperation op) executor, {
     String? uid,
   }) async {
-    if (_isFlushing) return 0;
-    _isFlushing = true;
+    final effectiveUid = _normalizeUid(uid);
+    if (!_flushingUids.add(effectiveUid)) return 0;
 
     int processed = 0;
     try {
-      final queue = await loadQueue(uid: uid);
-      if (queue.isEmpty) {
+      final snapshot = await _runSerializedForUid(
+        effectiveUid,
+        () => loadQueue(uid: effectiveUid),
+      );
+      if (snapshot.isEmpty) {
         state.value = SyncState(
           status: SyncStatusKind.idle,
           pendingCount: 0,
@@ -385,10 +434,10 @@ class SyncQueueService {
         return 0;
       }
 
-      final deadBefore = queue.where((o) => o.isDeadLetter).length;
+      final deadBefore = snapshot.where((o) => o.isDeadLetter).length;
       final ambigBefore =
-          queue.where((o) => !o.isDeadLetter && o.requiresManualReview).length;
-      final activeBefore = queue.length - deadBefore - ambigBefore;
+          snapshot.where((o) => !o.isDeadLetter && o.requiresManualReview).length;
+      final activeBefore = snapshot.length - deadBefore - ambigBefore;
       state.value = SyncState(
         status: SyncStatusKind.syncing,
         pendingCount: activeBefore,
@@ -397,56 +446,84 @@ class SyncQueueService {
         lastSyncedAt: state.value.lastSyncedAt,
       );
 
-      final remaining = <SyncOperation>[];
       String? lastError;
 
-      for (final op in queue) {
+      for (final op in snapshot) {
         if (op.isDeadLetter) {
-          // Nunca se elimina silenciosamente: permanece visible para recuperación
-          remaining.add(op);
           lastError ??= op.lastError;
           continue;
         }
         if (op.requiresManualReview) {
-          // Operación histórica ambigua: conservar intacta sin ejecutar automáticamente
-          remaining.add(
-            op.isAmbiguousLegacy
-                ? op
-                : op.copyWith(
-                    isAmbiguousLegacy: true,
-                    lastError: op.lastError ??
-                        'Operación histórica ambigua conservada sin ejecución automática.',
-                  ),
-          );
+          if (!op.isAmbiguousLegacy) {
+            await _runSerializedForUid(effectiveUid, () async {
+              final current = await loadQueue(uid: effectiveUid);
+              final idx = current.indexWhere(
+                (o) => o.id == op.id && o.revision == op.revision,
+              );
+              if (idx >= 0) {
+                current[idx] = current[idx].copyWith(
+                  isAmbiguousLegacy: true,
+                  lastError: current[idx].lastError ??
+                      'Operación histórica ambigua conservada sin ejecución automática.',
+                );
+                await _saveQueue(current, uid: effectiveUid);
+              }
+            });
+          }
           continue;
         }
+
+        // Llamada de red FUERA del bloqueo local para no bloquear enqueue concurrentes
         try {
           await executor(op);
           processed++;
+
+          // Eliminar únicamente si la operación sigue en la revisión exacta sincronizada
+          await _runSerializedForUid(effectiveUid, () async {
+            final current = await loadQueue(uid: effectiveUid);
+            final beforeLen = current.length;
+            current.removeWhere(
+              (o) => o.id == op.id && o.revision == op.revision,
+            );
+            if (current.length != beforeLen) {
+              await _saveQueue(current, uid: effectiveUid);
+            }
+          });
         } catch (e) {
           lastError = e.toString();
-          final nextRetry = op.retryCount + 1;
-          final exhausted = nextRetry >= maxRetries;
-          remaining.add(
-            op.copyWith(
-              retryCount: nextRetry,
-              isDeadLetter: exhausted,
-              lastError: exhausted
-                  ? 'Máximo de reintentos ($maxRetries) alcanzado: $lastError'
-                  : lastError,
-              updatedAt: DateTime.now(),
-            ),
-          );
+          await _runSerializedForUid(effectiveUid, () async {
+            final current = await loadQueue(uid: effectiveUid);
+            final idx = current.indexWhere(
+              (o) => o.id == op.id && o.revision == op.revision,
+            );
+            // Solo registrar reintento/dead-letter si no llegó una revisión más nueva
+            if (idx >= 0) {
+              final nextRetry = current[idx].retryCount + 1;
+              final exhausted = nextRetry >= maxRetries;
+              current[idx] = current[idx].copyWith(
+                retryCount: nextRetry,
+                isDeadLetter: exhausted,
+                lastError: exhausted
+                    ? 'Máximo de reintentos ($maxRetries) alcanzado: $lastError'
+                    : lastError,
+                updatedAt: DateTime.now(),
+              );
+              await _saveQueue(current, uid: effectiveUid);
+            }
+          });
         }
       }
 
-      await _saveQueue(remaining, uid: uid);
-      final deadCount = remaining.where((o) => o.isDeadLetter).length;
+      final finalQueue = await _runSerializedForUid(
+        effectiveUid,
+        () => loadQueue(uid: effectiveUid),
+      );
+      final deadCount = finalQueue.where((o) => o.isDeadLetter).length;
       final ambigCount =
-          remaining.where((o) => !o.isDeadLetter && o.requiresManualReview).length;
-      final pendingCount = remaining.length - deadCount - ambigCount;
+          finalQueue.where((o) => !o.isDeadLetter && o.requiresManualReview).length;
+      final pendingCount = finalQueue.length - deadCount - ambigCount;
       state.value = SyncState(
-        status: remaining.isEmpty
+        status: finalQueue.isEmpty
             ? SyncStatusKind.idle
             : (lastError != null || deadCount > 0
                 ? SyncStatusKind.error
@@ -460,7 +537,7 @@ class SyncQueueService {
             : state.value.lastSyncedAt,
       );
     } finally {
-      _isFlushing = false;
+      _flushingUids.remove(effectiveUid);
     }
 
     return processed;
@@ -468,8 +545,11 @@ class SyncQueueService {
 
   /// Limpia la cola de un usuario específico (al cerrar sesión).
   Future<void> clear({String? uid}) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyFor(uid));
-    state.value = SyncState.initial();
+    final effectiveUid = _normalizeUid(uid);
+    await _runSerializedForUid(effectiveUid, () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_keyFor(effectiveUid));
+      state.value = SyncState.initial();
+    });
   }
 }
