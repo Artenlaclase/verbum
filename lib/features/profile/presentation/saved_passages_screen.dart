@@ -43,7 +43,7 @@ class SavedPassagesScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isAuthenticated = ref.watch(authStateProvider).asData?.value != null;
+    final isAuthenticated = ref.watch(isAuthenticatedProvider);
     final passagesAsync = ref.watch(savedPassagesProvider);
     final selectedTag = ref.watch(selectedTagFilterProvider);
     final theme = Theme.of(context);
@@ -228,49 +228,54 @@ class SavedPassagesScreen extends ConsumerWidget {
                           children: [
                             // Encabezado del pasaje con etiqueta y acciones
                             Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: cardBaseColor.withValues(alpha: 0.15),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(
-                                        p.etiqueta,
-                                        style: TextStyle(
-                                          color: cardBaseColor,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 11,
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: cardBaseColor.withValues(alpha: 0.15),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          p.etiqueta,
+                                          style: TextStyle(
+                                            color: cardBaseColor,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 11,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      p.referenciaCompleta,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
+                                      Text(
+                                        p.referenciaCompleta,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      p.editionCode,
-                                      style: const TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.grey,
+                                      Text(
+                                        p.editionCode,
+                                        style: const TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.grey,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     IconButton(
                                       icon: const Icon(Icons.share_rounded, size: 18, color: AppTheme.primaryGold),
                                       tooltip: 'Compartir',
+                                      visualDensity: VisualDensity.compact,
                                       onPressed: () {
                                         ShareService.shareVerse(
                                           context: context,
@@ -282,11 +287,13 @@ class SavedPassagesScreen extends ConsumerWidget {
                                     IconButton(
                                       icon: const Icon(Icons.edit_outlined, size: 18),
                                       tooltip: 'Editar pasaje',
+                                      visualDensity: VisualDensity.compact,
                                       onPressed: () => _showEditPassageDialog(context, ref, p),
                                     ),
                                     IconButton(
                                       icon: const Icon(Icons.copy_rounded, size: 18),
                                       tooltip: 'Copiar',
+                                      visualDensity: VisualDensity.compact,
                                       onPressed: () {
                                         Clipboard.setData(ClipboardData(
                                           text: '"${p.textoSnapshot}" (${p.referenciaCompleta} ${p.editionCode})',
@@ -294,21 +301,6 @@ class SavedPassagesScreen extends ConsumerWidget {
                                         ScaffoldMessenger.of(context).showSnackBar(
                                           const SnackBar(content: Text('Copiado al portapapeles')),
                                         );
-                                      },
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
-                                      tooltip: 'Eliminar',
-                                      onPressed: () async {
-                                        if (p.id != null || p.remoteId != null) {
-                                          final repo = ref.read(profileRepositoryProvider);
-                                          await repo.deleteSavedPassage(
-                                            p.id ?? p.remoteId.hashCode,
-                                            remoteId: p.remoteId,
-                                          );
-                                          ref.invalidate(savedPassagesProvider);
-                                          ref.invalidate(readingStatsProvider);
-                                        }
                                       },
                                     ),
                                   ],
@@ -355,13 +347,33 @@ class SavedPassagesScreen extends ConsumerWidget {
                             ],
 
                             const SizedBox(height: 10),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton.icon(
-                                onPressed: () => openPassageInBible(context, p),
-                                icon: const Icon(Icons.menu_book_rounded, size: 14),
-                                label: const Text('Abrir en la Biblia', style: TextStyle(fontSize: 12)),
-                              ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: () => _confirmDeletePassage(context, ref, p),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 16,
+                                    color: Colors.redAccent,
+                                  ),
+                                  label: const Text(
+                                    'Eliminar',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.redAccent,
+                                    ),
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () => openPassageInBible(context, p),
+                                  icon: const Icon(Icons.menu_book_rounded, size: 14),
+                                  label: const Text(
+                                    'Abrir en la Biblia',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -465,5 +477,53 @@ class SavedPassagesScreen extends ConsumerWidget {
         );
       },
     );
+  }
+
+  Future<void> _confirmDeletePassage(
+    BuildContext context,
+    WidgetRef ref,
+    SavedPassage passage,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Eliminar pasaje guardado'),
+        content: Text(
+          '¿Deseas eliminar "${passage.referenciaCompleta}" de tu Relicario? '
+          'Tus demás pasajes y notas personales permanecerán intactos.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(dCtx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+    if (passage.id == null &&
+        (passage.remoteId == null || passage.remoteId!.isEmpty)) {
+      return;
+    }
+
+    final repo = ref.read(profileRepositoryProvider);
+    await repo.deleteSavedPassage(
+      passage.id ?? 0,
+      remoteId: passage.remoteId,
+    );
+    ref.invalidate(savedPassagesProvider);
+    ref.invalidate(readingStatsProvider);
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pasaje eliminado del Relicario')),
+      );
+    }
   }
 }

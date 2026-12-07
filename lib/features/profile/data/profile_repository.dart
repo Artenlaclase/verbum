@@ -56,6 +56,9 @@ class ProfileRepository {
 
   static String highlightsPrefsKeyForUid(String uid) => 'verbum_highlights_$uid';
   static String notesPrefsKeyForUid(String uid) => 'verbum_notes_$uid';
+  static String passagesPrefsKeyForUid(String uid) => 'verbum_saved_passages_$uid';
+  static String deletedPassagesPrefsKeyForUid(String uid) =>
+      'verbum_deleted_passages_$uid';
 
   Future<Database?> _getDatabase() async =>
       _databaseOverride ?? await _dbHelper.database;
@@ -76,6 +79,7 @@ class ProfileRepository {
       if (uid != null && uid.isNotEmpty) {
         await prefs.remove(highlightsPrefsKeyForUid(uid));
         await prefs.remove(notesPrefsKeyForUid(uid));
+        await prefs.remove(passagesPrefsKeyForUid(uid));
       }
       await SyncQueueService.instance.clear(uid: AuthService.instance.uid);
       await _firestore.clearTombstones();
@@ -268,6 +272,12 @@ class ProfileRepository {
       debugPrint('ProfileRepository getSavedPassages Firestore fallback: $e');
     }
 
+    final prefs = await SharedPreferences.getInstance();
+    final uid = _currentUid;
+    final deletedIds = (uid != null && uid.isNotEmpty)
+        ? (prefs.getStringList(deletedPassagesPrefsKeyForUid(uid)) ?? const <String>[]).toSet()
+        : const <String>{};
+
     // 2. SQLite (cuando hay base local disponible)
     final db = await _getDatabase();
     if (db != null) {
@@ -278,7 +288,10 @@ class ProfileRepository {
           orderBy: 'fecha_guardado DESC, id DESC',
         );
         if (rows.isNotEmpty) {
-          var passages = rows.map((m) => SavedPassage.fromMap(m)).toList();
+          var passages = rows
+              .map((m) => SavedPassage.fromMap(m))
+              .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
+              .toList();
           if (etiqueta != null && etiqueta != 'Todos') {
             passages = passages.where((p) => p.etiqueta == etiqueta).toList();
           }
@@ -292,11 +305,18 @@ class ProfileRepository {
       }
     }
 
-    // 3. Respaldo local Web (SharedPreferences)
-    final prefs = await SharedPreferences.getInstance();
-    final listJson = prefs.getStringList('verbum_saved_passages') ?? [];
+    // 3. Respaldo local Web (SharedPreferences aislado por UID)
+    final scopedKey = (uid != null && uid.isNotEmpty)
+        ? passagesPrefsKeyForUid(uid)
+        : 'verbum_saved_passages';
+    final scopedList = prefs.getStringList(scopedKey);
+    final listJson = scopedList ??
+        ((uid != null && uid.isNotEmpty)
+            ? (prefs.getStringList('verbum_saved_passages') ?? const <String>[])
+            : const <String>[]);
     var passages = listJson
         .map((str) => SavedPassage.fromMap(jsonDecode(str) as Map<String, dynamic>))
+        .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
         .toList();
 
     if (etiqueta != null && etiqueta != 'Todos') {
@@ -368,7 +388,11 @@ class ProfileRepository {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    final listJson = prefs.getStringList('verbum_saved_passages') ?? [];
+    final uid = _currentUid;
+    final scopedKey = (uid != null && uid.isNotEmpty)
+        ? passagesPrefsKeyForUid(uid)
+        : 'verbum_saved_passages';
+    final listJson = List<String>.from(prefs.getStringList(scopedKey) ?? const <String>[]);
     listJson.removeWhere((str) {
       try {
         final m = jsonDecode(str) as Map<String, dynamic>;
@@ -378,7 +402,7 @@ class ProfileRepository {
       }
     });
     listJson.insert(0, jsonEncode(enriched.toExtendedMap()));
-    await prefs.setStringList('verbum_saved_passages', listJson);
+    await prefs.setStringList(scopedKey, listJson);
 
     unawaited(_firestore.savePassage(enriched));
     return id;
@@ -392,12 +416,16 @@ class ProfileRepository {
   Future<void> deleteSavedPassage(int id, {String? remoteId}) async {
     if (!_isAuthenticated) return;
 
-    String? resolvedRemoteId = remoteId;
+    final uid = _currentUid;
+    String? resolvedRemoteId = remoteId?.trim();
+    if (resolvedRemoteId != null && resolvedRemoteId.isEmpty) {
+      resolvedRemoteId = null;
+    }
 
     final db = await _getDatabase();
     if (db != null) {
       try {
-        if (resolvedRemoteId == null || resolvedRemoteId.isEmpty) {
+        if (resolvedRemoteId == null) {
           final rows = await db.query(
             'pasajes_guardados',
             columns: ['remote_id'],
@@ -406,14 +434,18 @@ class ProfileRepository {
             limit: 1,
           );
           if (rows.isNotEmpty) {
-            resolvedRemoteId = rows.first['remote_id'] as String?;
+            final dbRemote = (rows.first['remote_id'] as String?)?.trim();
+            if (dbRemote != null && dbRemote.isNotEmpty) {
+              resolvedRemoteId = dbRemote;
+            }
           }
         }
-        if (resolvedRemoteId != null && resolvedRemoteId.isNotEmpty) {
+        if (resolvedRemoteId != null) {
+          // Eliminar exclusivamente por remote_id para impedir borrados accidentales
           await db.delete(
             'pasajes_guardados',
-            where: 'remote_id = ? OR id = ?',
-            whereArgs: [resolvedRemoteId, id],
+            where: 'remote_id = ?',
+            whereArgs: [resolvedRemoteId],
           );
         } else {
           await db.delete('pasajes_guardados', where: 'id = ?', whereArgs: [id]);
@@ -424,27 +456,47 @@ class ProfileRepository {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    final listJson = prefs.getStringList('verbum_saved_passages') ?? [];
-    listJson.removeWhere((str) {
-      try {
-        final map = jsonDecode(str) as Map<String, dynamic>;
-        final matchesId = map['id'] == id;
-        final matchesRemote =
-            resolvedRemoteId != null && map['remote_id'] == resolvedRemoteId;
-        if (matchesId &&
-            (resolvedRemoteId == null || resolvedRemoteId!.isEmpty)) {
-          resolvedRemoteId = map['remote_id'] as String?;
+    final keysToClean = <String>[
+      if (uid != null && uid.isNotEmpty) passagesPrefsKeyForUid(uid),
+      'verbum_saved_passages',
+    ];
+    for (final key in keysToClean) {
+      final rawList = prefs.getStringList(key);
+      if (rawList == null) continue;
+      final listJson = List<String>.from(rawList);
+      listJson.removeWhere((str) {
+        try {
+          final map = jsonDecode(str) as Map<String, dynamic>;
+          final entryRemote = (map['remote_id'] as String?)?.trim();
+          if (resolvedRemoteId != null) {
+            return entryRemote == resolvedRemoteId;
+          }
+          final matchesId = map['id'] == id;
+          if (matchesId && entryRemote != null && entryRemote.isNotEmpty) {
+            resolvedRemoteId = entryRemote;
+          }
+          return matchesId;
+        } catch (_) {
+          return false;
         }
-        return matchesId || matchesRemote;
-      } catch (_) {
-        return false;
-      }
-    });
-    await prefs.setStringList('verbum_saved_passages', listJson);
+      });
+      await prefs.setStringList(key, listJson);
+    }
 
-    // Borrado remoto + tombstone local para impedir que reaparezca al sincronizar
-    if (resolvedRemoteId != null && resolvedRemoteId!.isNotEmpty) {
-      await _firestore.deletePassage(resolvedRemoteId!);
+    // Registrar tombstone local por UID y soft-delete remoto por remoteId
+    if (resolvedRemoteId != null) {
+      if (uid != null && uid.isNotEmpty) {
+        final tombstoneKey = deletedPassagesPrefsKeyForUid(uid);
+        final deletedSet =
+            (prefs.getStringList(tombstoneKey) ?? const <String>[]).toSet();
+        deletedSet.add(resolvedRemoteId!);
+        await prefs.setStringList(tombstoneKey, deletedSet.toList());
+      }
+      try {
+        await _firestore.deletePassage(resolvedRemoteId!);
+      } catch (e) {
+        debugPrint('ProfileRepository deleteSavedPassage Firestore warning: $e');
+      }
     }
   }
 
