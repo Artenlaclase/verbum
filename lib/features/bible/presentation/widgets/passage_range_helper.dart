@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../profile/models/saved_passage.dart';
 import '../../models/bible_verse.dart';
+
+const bool _kUseFirebaseEmulator =
+    bool.fromEnvironment('USE_FIREBASE_EMULATOR', defaultValue: false);
 
 /// Representa una selección consecutiva de uno o más versículos para guardar
 /// como un único [SavedPassage] con identidad canónica y edición bíblica.
@@ -105,12 +109,23 @@ class VerseSelectionBar extends StatelessWidget {
   final VoidCallback onSave;
   final VoidCallback onCancel;
 
+  /// Margen inferior adicional para despejar avisos fijos superpuestos
+  /// (como el banner de Firebase Auth Emulator en Web). Si es nulo, se aplica
+  /// automáticamente cuando `kIsWeb && USE_FIREBASE_EMULATOR=true`.
+  final double? bottomOverlayInset;
+
   const VerseSelectionBar({
     super.key,
     required this.selection,
     required this.onSave,
     required this.onCancel,
+    this.bottomOverlayInset,
   });
+
+  /// Altura reservada para el aviso inferior fijo de Firebase Auth Emulator en Web.
+  static double defaultEmulatorBannerClearance({required double maxWidth}) {
+    return maxWidth < 600 ? 56.0 : 40.0;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -185,49 +200,58 @@ class VerseSelectionBar extends StatelessWidget {
       color: isDark ? const Color(0xFF1F2227) : const Color(0xFFFFFBF2),
       child: SafeArea(
         top: false,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(
-                color: AppTheme.primaryGold.withValues(alpha: 0.45),
-                width: 1.2,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isNarrow = constraints.maxWidth < 600;
+            final useStackedLayout = isNarrow || textScale > 1.2;
+            final effectiveBottomClearance = bottomOverlayInset ??
+                ((kIsWeb && _kUseFirebaseEmulator)
+                    ? defaultEmulatorBannerClearance(
+                        maxWidth: constraints.maxWidth,
+                      )
+                    : 0.0);
+
+            return Container(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                10,
+                16,
+                12 + effectiveBottomClearance,
               ),
-            ),
-          ),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final useStackedLayout =
-                  constraints.maxWidth < 600 || textScale > 1.2;
-
-              if (useStackedLayout) {
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    infoSection,
-                    const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: actionsSection,
-                    ),
-                  ],
-                );
-              }
-
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(child: infoSection),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    flex: 0,
-                    child: actionsSection,
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(
+                    color: AppTheme.primaryGold.withValues(alpha: 0.45),
+                    width: 1.2,
                   ),
-                ],
-              );
-            },
-          ),
+                ),
+              ),
+              child: useStackedLayout
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        infoSection,
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: actionsSection,
+                        ),
+                      ],
+                    )
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(child: infoSection),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          flex: 0,
+                          child: actionsSection,
+                        ),
+                      ],
+                    ),
+            );
+          },
         ),
       ),
     );

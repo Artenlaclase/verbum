@@ -115,4 +115,106 @@ void main() {
       }
     }
   });
+
+  group('VerseSelectionBar - Despeje vertical sobre aviso inferior de Firebase Emulator', () {
+    const emulatorWidths = <double>[375, 768, 1440];
+
+    for (final width in emulatorWidths) {
+      testWidgets(
+        'Pantalla completa ${width.toInt()}px con aviso inferior de Emulator visible: sin recorte vertical y botones clickeables',
+        (tester) async {
+          final errors = <FlutterErrorDetails>[];
+          final prevOnError = FlutterError.onError;
+          FlutterError.onError = (details) => errors.add(details);
+          addTearDown(() => FlutterError.onError = prevOnError);
+
+          const height = 812.0;
+          tester.view.physicalSize = Size(width, height);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          // Altura realista del banner fijo de Firebase Auth Emulator (2 líneas en 375px, 1 línea en >=768px)
+          final simulatedBannerHeight = width < 600 ? 48.0 : 32.0;
+          final clearance = VerseSelectionBar.defaultEmulatorBannerClearance(
+            maxWidth: width,
+          );
+
+          int saveCalls = 0;
+          int cancelCalls = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Stack(
+                children: [
+                  Scaffold(
+                    appBar: AppBar(title: const Text('Salmos 23')),
+                    body: const Center(child: Text('Contenido del lector')),
+                    bottomNavigationBar: VerseSelectionBar(
+                      selection: selection,
+                      bottomOverlayInset: clearance,
+                      onSave: () => saveCalls++,
+                      onCancel: () => cancelCalls++,
+                    ),
+                  ),
+                  // Aviso inferior fijo simulado (visible, sin ocultar, capturando punteros en su franja)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: simulatedBannerHeight,
+                    child: const ColoredBox(
+                      key: Key('simulated_emulator_banner'),
+                      color: Color(0xFFFFF3CD),
+                      child: Center(
+                        child: Text(
+                          'Running in emulator mode. Do not use with production credentials.',
+                          style: TextStyle(fontSize: 11, color: Colors.black87),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(errors, isEmpty);
+
+          final bannerRect = tester.getRect(
+            find.byKey(const Key('simulated_emulator_banner')),
+          );
+          final refFinder = find.text('Sal 23:1-6');
+          final hintFinder = find.text(
+            '6 versículos · Toca otro versículo para ajustar el rango',
+          );
+          final cancelFinder = find.text('Cancelar');
+          final saveFinder = find.text('Guardar pasaje');
+
+          // Todos los controles quedan completamente visibles POR ENCIMA del aviso del emulador
+          for (final finder in [refFinder, hintFinder, cancelFinder, saveFinder]) {
+            final rect = tester.getRect(finder);
+            expect(rect.left, greaterThanOrEqualTo(0));
+            expect(rect.right, lessThanOrEqualTo(width + 0.5));
+            expect(
+              rect.bottom,
+              lessThanOrEqualTo(bannerRect.top),
+              reason: 'El elemento no debe quedar tapado ni recortado por el aviso del emulador',
+            );
+          }
+
+          // Interacción efectiva de ambos botones sin bloqueo del banner inferior
+          await tester.tap(saveFinder);
+          await tester.pump();
+          await tester.tap(cancelFinder);
+          await tester.pump();
+
+          expect(saveCalls, equals(1));
+          expect(cancelCalls, equals(1));
+        },
+      );
+    }
+  });
 }
