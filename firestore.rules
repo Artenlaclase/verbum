@@ -55,6 +55,76 @@ service cloud.firestore {
         && getAfter(replyPath).data.topic_id == topicId;
     }
 
+    // Valida identidad bíblica canónica v2 (VerseIdentity) y pertenencia al UID propietario
+    function isValidCanonicalVerseData(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'canonical_key',
+          'edition_code',
+          'schema_version',
+          'libro_id',
+          'capitulo',
+          'versiculo',
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.edition_code is string
+        && data.edition_code.matches('^[A-Z0-9_-]{2,20}$')
+        && data.schema_version is int
+        && data.schema_version == 2
+        && data.libro_id is int
+        && data.libro_id >= 1 && data.libro_id <= 999
+        && data.capitulo is int
+        && data.capitulo >= 1 && data.capitulo <= 999
+        && data.versiculo is int
+        && data.versiculo >= 1 && data.versiculo <= 999
+        && data.canonical_key is string
+        && data.canonical_key == (
+          data.edition_code
+          + ':' + string(data.libro_id)
+          + ':' + string(data.capitulo)
+          + ':' + string(data.versiculo)
+        );
+    }
+
+    // Comprueba coherencia del ID remoto determinista de subrayados: hl_<EDICION>_<libro>_<cap>_<vers>
+    function isValidHighlightDocId(highlightId, data) {
+      return highlightId == (
+          'hl_' + data.edition_code
+          + '_' + string(data.libro_id)
+          + '_' + string(data.capitulo)
+          + '_' + string(data.versiculo)
+        )
+        && (!data.keys().hasAny(['remote_id']) || data.remote_id == highlightId);
+    }
+
+    // Comprueba coherencia del ID remoto de notas
+    function isValidNoteDocId(noteId, data) {
+      return noteId is string
+        && noteId.size() >= 3
+        && (!data.keys().hasAny(['remote_id']) || data.remote_id == noteId);
+    }
+
+    // Impide modificar la identidad bíblica o pertenencia de una anotación existente
+    function isIdentityUnchanged() {
+      return resource.data.keys().hasAll([
+          'canonical_key',
+          'edition_code',
+          'schema_version',
+          'libro_id',
+          'capitulo',
+          'versiculo',
+        ])
+        && request.resource.data.canonical_key == resource.data.canonical_key
+        && request.resource.data.edition_code == resource.data.edition_code
+        && request.resource.data.schema_version == resource.data.schema_version
+        && request.resource.data.libro_id == resource.data.libro_id
+        && request.resource.data.capitulo == resource.data.capitulo
+        && request.resource.data.versiculo == resource.data.versiculo
+        && (!resource.data.keys().hasAny(['uid']) || request.resource.data.uid == resource.data.uid)
+        && (!resource.data.keys().hasAny(['remote_id']) || request.resource.data.remote_id == resource.data.remote_id);
+    }
+
     // ==================== PERFIL Y DATOS DEL USUARIO ====================
 
     match /users/{userId} {
@@ -86,10 +156,50 @@ service cloud.firestore {
         allow read, write: if isOwner(userId);
       }
       match /highlights/{highlightId} {
-        allow read, write: if isOwner(userId);
+        // Conserva lectura de documentos históricos autorizados del propio usuario
+        allow read: if isOwner(userId);
+
+        // Nuevas escrituras exigen identidad canónica v2 completa y docId determinista coherente
+        allow create: if isOwner(userId)
+          && isValidCanonicalVerseData(request.resource.data, userId)
+          && isValidHighlightDocId(highlightId, request.resource.data)
+          && request.resource.data.color is string
+          && request.resource.data.color.size() >= 4
+          && request.resource.data.color.size() <= 20;
+
+        // Permite actualizar color/metadatos sin alterar la identidad ni mutar históricos ambiguos
+        allow update: if isOwner(userId)
+          && isValidCanonicalVerseData(request.resource.data, userId)
+          && isValidHighlightDocId(highlightId, request.resource.data)
+          && isIdentityUnchanged()
+          && request.resource.data.color is string
+          && request.resource.data.color.size() >= 4
+          && request.resource.data.color.size() <= 20;
+
+        allow delete: if isOwner(userId);
       }
       match /notes/{noteId} {
-        allow read, write: if isOwner(userId);
+        // Conserva lectura de documentos históricos autorizados del propio usuario
+        allow read: if isOwner(userId);
+
+        // Nuevas escrituras exigen identidad canónica v2 completa y contenido válido
+        allow create: if isOwner(userId)
+          && isValidCanonicalVerseData(request.resource.data, userId)
+          && isValidNoteDocId(noteId, request.resource.data)
+          && request.resource.data.contenido is string
+          && request.resource.data.contenido.size() >= 1
+          && request.resource.data.contenido.size() <= 10000;
+
+        // Permite editar contenido de la nota existente sin modificar su identidad ni remote_id
+        allow update: if isOwner(userId)
+          && isValidCanonicalVerseData(request.resource.data, userId)
+          && isValidNoteDocId(noteId, request.resource.data)
+          && isIdentityUnchanged()
+          && request.resource.data.contenido is string
+          && request.resource.data.contenido.size() >= 1
+          && request.resource.data.contenido.size() <= 10000;
+
+        allow delete: if isOwner(userId);
       }
     }
 

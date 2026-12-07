@@ -273,3 +273,161 @@ test('8. Configuración administrativa, reportes y moderación RBAC', async () =
   await assertFails(deleteDoc(doc(bob, 'forum_topics/t1')));
   await assertSucceeds(deleteDoc(doc(moderator, 'forum_topics/t1')));
 });
+
+test('9. Identidad canónica en highlights: valida UID, campos v2, coherencia de docId y separa Salmos 101:1 vs Proverbios 1:1', async () => {
+  const alice = testEnv.authenticatedContext('alice').firestore();
+  const bob = testEnv.authenticatedContext('bob').firestore();
+
+  const psalmPayload = {
+    uid: 'alice',
+    remote_id: 'hl_RVR09_19_101_1',
+    canonical_key: 'RVR09:19:101:1',
+    edition_code: 'RVR09',
+    schema_version: 2,
+    libro_id: 19,
+    capitulo: 101,
+    versiculo: 1,
+    versiculo_id: 2001001,
+    color: '#FFEB3B',
+  };
+  const provPayload = {
+    uid: 'alice',
+    remote_id: 'hl_RVR09_20_1_1',
+    canonical_key: 'RVR09:20:1:1',
+    edition_code: 'RVR09',
+    schema_version: 2,
+    libro_id: 20,
+    capitulo: 1,
+    versiculo: 1,
+    versiculo_id: 2001001,
+    color: '#4CAF50',
+  };
+
+  // Positivos: Salmos 101:1 y Proverbios 1:1 con docId determinista coherente
+  await assertSucceeds(setDoc(doc(alice, 'users/alice/highlights/hl_RVR09_19_101_1'), psalmPayload));
+  await assertSucceeds(setDoc(doc(alice, 'users/alice/highlights/hl_RVR09_20_1_1'), provPayload));
+
+  // Positivo: actualizar solo color conservando la identidad intacta
+  await assertSucceeds(updateDoc(doc(alice, 'users/alice/highlights/hl_RVR09_19_101_1'), {
+    color: '#2196F3',
+  }));
+
+  // Negativo: docId incoherente con la identidad canónica -> DENEGADO
+  await assertFails(setDoc(doc(alice, 'users/alice/highlights/hl_RVR09_20_1_1'), psalmPayload));
+  await assertFails(setDoc(doc(alice, 'users/alice/highlights/hl_v_2001001'), {
+    ...psalmPayload,
+    remote_id: 'hl_v_2001001',
+  }));
+
+  // Negativo: schema_version != 2 o edition_code inválido o canonical_key incoherente -> DENEGADO
+  await assertFails(setDoc(doc(alice, 'users/alice/highlights/hl_RVR09_1_1_1'), {
+    uid: 'alice',
+    canonical_key: 'RVR09:1:1:1',
+    edition_code: 'RVR09',
+    schema_version: 1,
+    libro_id: 1,
+    capitulo: 1,
+    versiculo: 1,
+    color: '#FFEB3B',
+  }));
+  await assertFails(setDoc(doc(alice, 'users/alice/highlights/hl_RVR09_1_1_1'), {
+    uid: 'alice',
+    canonical_key: 'RVR09:1:1:2',
+    edition_code: 'RVR09',
+    schema_version: 2,
+    libro_id: 1,
+    capitulo: 1,
+    versiculo: 1,
+    color: '#FFEB3B',
+  }));
+
+  // Negativo: Bob no puede leer ni escribir subrayados de Alice (ni inyectar uid ajeno)
+  await assertFails(getDoc(doc(bob, 'users/alice/highlights/hl_RVR09_19_101_1')));
+  await assertFails(setDoc(doc(bob, 'users/bob/highlights/hl_RVR09_19_101_1'), psalmPayload));
+});
+
+test('10. Identidad canónica en notes: permite editar contenido pero impide modificar identidad o acceder a otro usuario', async () => {
+  const alice = testEnv.authenticatedContext('alice').firestore();
+  const bob = testEnv.authenticatedContext('bob').firestore();
+
+  const noteRef = doc(alice, 'users/alice/notes/note_psalm_1');
+  await assertSucceeds(setDoc(noteRef, {
+    uid: 'alice',
+    remote_id: 'note_psalm_1',
+    canonical_key: 'RVR09:19:101:1',
+    edition_code: 'RVR09',
+    schema_version: 2,
+    libro_id: 19,
+    capitulo: 101,
+    versiculo: 1,
+    contenido: 'Primera reflexión sobre Salmos 101:1',
+  }));
+
+  // Positivo: editar contenido manteniendo exactamente la misma identidad
+  await assertSucceeds(updateDoc(noteRef, {
+    contenido: 'Reflexión editada sobre Salmos 101:1',
+  }));
+
+  // Negativo: intentar cambiar la identidad de una nota existente (de Salmos 101:1 a Proverbios 1:1) -> DENEGADO
+  await assertFails(updateDoc(noteRef, {
+    canonical_key: 'RVR09:20:1:1',
+    libro_id: 20,
+    capitulo: 1,
+    versiculo: 1,
+  }));
+
+  // Negativo: intentar cambiar edition_code de una nota existente -> DENEGADO
+  await assertFails(updateDoc(noteRef, {
+    canonical_key: 'KJV:19:101:1',
+    edition_code: 'KJV',
+  }));
+
+  // Negativo: Bob no puede leer ni editar notas de Alice
+  await assertFails(getDoc(doc(bob, 'users/alice/notes/note_psalm_1')));
+  await assertFails(updateDoc(doc(bob, 'users/alice/notes/note_psalm_1'), { contenido: 'Hack' }));
+});
+
+test('11. Documentos históricos autorizados: conserva lectura pero bloquea nuevas escrituras o mutaciones ambiguas', async () => {
+  // Sembrar documentos históricos v1 sin canonical_key con privilegios de administrador de prueba
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await setDoc(doc(adminDb, 'users/alice/highlights/hl_v_2001001'), {
+      perfil_id: 1,
+      versiculo_id: 2001001,
+      color: '#FFEB3B',
+    });
+    await setDoc(doc(adminDb, 'users/alice/notes/note_legacy_ambig'), {
+      perfil_id: 1,
+      versiculo_id: 2001001,
+      contenido: 'Nota histórica ambigua',
+    });
+  });
+
+  const alice = testEnv.authenticatedContext('alice').firestore();
+  const bob = testEnv.authenticatedContext('bob').firestore();
+
+  // Positivo: Alice puede leer sus propios documentos históricos
+  await assertSucceeds(getDoc(doc(alice, 'users/alice/highlights/hl_v_2001001')));
+  await assertSucceeds(getDoc(doc(alice, 'users/alice/notes/note_legacy_ambig')));
+
+  // Negativo: Bob no puede leer documentos históricos de Alice
+  await assertFails(getDoc(doc(bob, 'users/alice/highlights/hl_v_2001001')));
+  await assertFails(getDoc(doc(bob, 'users/alice/notes/note_legacy_ambig')));
+
+  // Negativo: Alice NO puede crear nuevas anotaciones ambiguas sin identidad canónica v2
+  await assertFails(setDoc(doc(alice, 'users/alice/highlights/hl_v_2001002'), {
+    uid: 'alice',
+    versiculo_id: 2001002,
+    color: '#FFEB3B',
+  }));
+  await assertFails(setDoc(doc(alice, 'users/alice/notes/note_new_ambig'), {
+    uid: 'alice',
+    versiculo_id: 2001001,
+    contenido: 'Intento de escritura ambigua',
+  }));
+
+  // Negativo: Alice NO puede mutar un documento histórico ambiguo desde cliente
+  await assertFails(updateDoc(doc(alice, 'users/alice/notes/note_legacy_ambig'), {
+    contenido: 'Editando histórica ambigua',
+  }));
+});
