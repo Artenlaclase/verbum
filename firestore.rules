@@ -209,7 +209,9 @@ service cloud.firestore {
           && isPassageUpdateSafe()
           && (isValidPassageDocument(request.resource.data, userId, passageId)
               || isValidPassageTombstone(request.resource.data, userId, passageId));
-        allow delete: if isOwner(userId);
+        // Bloquea eliminación física desde clientes para impedir borrar tombstones
+        // y resucitar pasajes eliminados; la eliminación legítima usa soft-delete (deleted: true).
+        allow delete: if false;
       }
       match /history/{historyId} {
         allow read, write: if isOwner(userId);

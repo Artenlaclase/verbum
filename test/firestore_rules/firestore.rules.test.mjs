@@ -458,6 +458,18 @@ test('12. Pasajes discontinuos en passages: valida verse_keys, inmutabilidad, to
   await assertSucceeds(updateDoc(doc(alice, 'users/alice/passages/psg_hist_legacy'), {
     titulo: 'Salmo 23 histórico editado',
   }));
+  // Negativo: Alice NO puede eliminar físicamente un pasaje histórico -> debe usar soft-delete
+  await assertFails(deleteDoc(doc(alice, 'users/alice/passages/psg_hist_legacy')));
+  // Positivo: soft-delete lógico del pasaje histórico permitido
+  await assertSucceeds(setDoc(doc(alice, 'users/alice/passages/psg_hist_legacy'), {
+    uid: 'alice',
+    remote_id: 'psg_hist_legacy',
+    deleted: true,
+    deleted_at: '2026-12-07T16:05:00.000Z',
+  }, { merge: true }));
+  // Negativo: tras soft-delete del histórico, tampoco puede eliminarse físicamente ni resucitarse
+  await assertFails(deleteDoc(doc(alice, 'users/alice/passages/psg_hist_legacy')));
+  await assertFails(updateDoc(doc(alice, 'users/alice/passages/psg_hist_legacy'), { deleted: false }));
 
   // Positivo: Alice crea pasaje discontinuo válido Salmos 23:1-2,4-6
   const discontRef = doc(alice, 'users/alice/passages/psg_sal23_discont');
@@ -542,6 +554,9 @@ test('12. Pasajes discontinuos en passages: valida verse_keys, inmutabilidad, to
   const { verse_keys: _omitted, ...legacyOverwritePayload } = validDiscontPayload;
   await assertFails(setDoc(discontRef, legacyOverwritePayload));
 
+  // Negativo: Alice NO puede eliminar físicamente un pasaje activo -> DENEGADO
+  await assertFails(deleteDoc(discontRef));
+
   // Positivo: soft-delete (tombstone deleted: true) permitido sobre pasaje activo
   await assertSucceeds(setDoc(discontRef, {
     uid: 'alice',
@@ -551,7 +566,11 @@ test('12. Pasajes discontinuos en passages: valida verse_keys, inmutabilidad, to
     updated_at: '2026-12-07T16:00:00.000Z',
   }, { merge: true }));
 
-  // Negativo: intentar resucitar un documento con deleted: true -> DENEGADO
+  // Negativo: Alice NO puede eliminar físicamente el tombstone para intentar recrearlo -> DENEGADO
+  await assertFails(deleteDoc(discontRef));
+
+  // Negativo: intentar resucitar (recreación setDoc o actualización tardía updateDoc) un documento con deleted: true -> DENEGADO
   await assertFails(updateDoc(discontRef, { deleted: false, titulo: 'Resucitado' }));
+  await assertFails(setDoc(discontRef, validDiscontPayload));
   await assertFails(setDoc(discontRef, validDiscontPayload, { merge: true }));
 });

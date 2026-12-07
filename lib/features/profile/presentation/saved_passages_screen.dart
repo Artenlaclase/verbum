@@ -11,6 +11,7 @@ import '../../bible/presentation/chapter_reader_screen.dart';
 import '../../bible/presentation/search_screen.dart';
 import '../models/saved_passage.dart';
 import 'my_notes_screen.dart';
+import 'widgets/edit_passage_verses_sheet.dart';
 
 
 class SavedPassagesScreen extends ConsumerWidget {
@@ -347,8 +348,11 @@ class SavedPassagesScreen extends ConsumerWidget {
                             ],
 
                             const SizedBox(height: 10),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 TextButton.icon(
                                   onPressed: () => _confirmDeletePassage(context, ref, p),
@@ -365,6 +369,19 @@ class SavedPassagesScreen extends ConsumerWidget {
                                     ),
                                   ),
                                 ),
+                                if (p.isRange)
+                                  TextButton.icon(
+                                    onPressed: () => _showEditVersesSheet(context, p),
+                                    icon: const Icon(
+                                      Icons.checklist_rounded,
+                                      size: 15,
+                                      color: AppTheme.primaryGold,
+                                    ),
+                                    label: const Text(
+                                      'Editar versículos',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
                                 TextButton.icon(
                                   onPressed: () => openPassageInBible(context, p),
                                   icon: const Icon(Icons.menu_book_rounded, size: 14),
@@ -525,5 +542,19 @@ class SavedPassagesScreen extends ConsumerWidget {
         const SnackBar(content: Text('Pasaje eliminado del Relicario')),
       );
     }
+  }
+
+  Future<void> _showEditVersesSheet(
+    BuildContext context,
+    SavedPassage passage,
+  ) async {
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => EditPassageVersesSheet(passage: passage),
+    );
   }
 }
