@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../features/bible/data/bible_repository.dart';
 import '../../features/bible/models/bible_book.dart';
@@ -11,7 +12,19 @@ import '../../features/profile/models/user_profile.dart';
 import '../../features/thematic_suggestions/data/thematic_suggestions_repository.dart';
 import '../../features/thematic_suggestions/models/thematic_suggestion.dart';
 import '../services/entitlement_service.dart';
+import '../utils/legacy_verse_id_resolver.dart';
+import '../utils/verse_identity.dart';
 import 'auth_providers.dart';
+
+// Resolvedor de identificadores históricos inicializado contra el corpus RVR09 real
+final legacyVerseIdResolverProvider =
+    FutureProvider<LegacyVerseIdResolver>((ref) async {
+  final corpus = await BibleCorpusIndex.fromAssetLoader(
+    rootBundle.loadString,
+    editionCode: VerseIdentity.defaultEditionCode,
+  );
+  return LegacyVerseIdResolver(corpus: corpus);
+});
 
 // Repositorios
 final bibleRepositoryProvider = Provider<BibleRepository>((ref) {
@@ -19,7 +32,8 @@ final bibleRepositoryProvider = Provider<BibleRepository>((ref) {
 });
 
 final profileRepositoryProvider = Provider<ProfileRepository>((ref) {
-  return ProfileRepository();
+  final resolver = ref.watch(legacyVerseIdResolverProvider).asData?.value;
+  return ProfileRepository(legacyResolver: resolver);
 });
 
 final entitlementServiceProvider = Provider<EntitlementService>((ref) {

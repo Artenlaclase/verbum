@@ -27,6 +27,12 @@ typedef FirestoreCollectionReader = Future<List<Map<String, dynamic>>> Function(
   String collection,
 );
 
+typedef FirestoreDocDeleter = Future<void> Function(
+  String uid,
+  String collection,
+  String docId,
+);
+
 /// Servicio de sincronización offline-first con Cloud Firestore.
 /// Cada usuario posee su propio árbol: users/{uid}/...
 /// - Usa identificadores únicos (UUID / deterministas) para prevenir duplicados.
@@ -41,6 +47,7 @@ class FirestoreSyncService {
         _legacyResolver = null,
         _docWriterOverride = null,
         _collectionReaderOverride = null,
+        _docDeleterOverride = null,
         _queueOverride = null;
 
   @visibleForTesting
@@ -49,11 +56,13 @@ class FirestoreSyncService {
     LegacyVerseIdResolver? legacyResolver,
     FirestoreDocWriter? docWriter,
     FirestoreCollectionReader? collectionReader,
+    FirestoreDocDeleter? docDeleter,
     SyncQueueService? queue,
   })  : _uidOverride = uidProvider,
         _legacyResolver = legacyResolver,
         _docWriterOverride = docWriter,
         _collectionReaderOverride = collectionReader,
+        _docDeleterOverride = docDeleter,
         _queueOverride = queue;
 
   FirebaseFirestore get _db => FirebaseFirestore.instance;
@@ -63,6 +72,7 @@ class FirestoreSyncService {
   final LegacyVerseIdResolver? _legacyResolver;
   final FirestoreDocWriter? _docWriterOverride;
   final FirestoreCollectionReader? _collectionReaderOverride;
+  final FirestoreDocDeleter? _docDeleterOverride;
   final SyncQueueService? _queueOverride;
 
   static const Duration _timeout = Duration(seconds: 10);
@@ -89,6 +99,22 @@ class FirestoreSyncService {
         .collection(collection)
         .doc(docId)
         .set(payload, SetOptions(merge: true))
+        .timeout(_timeout);
+  }
+
+  Future<void> _deleteCollectionDoc(
+    String collection,
+    String docId,
+  ) async {
+    final uid = _uid!;
+    if (_docDeleterOverride != null) {
+      await _docDeleterOverride(uid, collection, docId);
+      return;
+    }
+    await _userDoc()
+        .collection(collection)
+        .doc(docId)
+        .delete()
         .timeout(_timeout);
   }
 
@@ -180,7 +206,11 @@ class FirestoreSyncService {
               .timeout(_timeout);
           break;
         case 'highlight':
-          await _writeCollectionDoc('highlights', op.entityId, op.payload);
+          if (op.operation == 'delete') {
+            await _deleteCollectionDoc('highlights', op.entityId);
+          } else {
+            await _writeCollectionDoc('highlights', op.entityId, op.payload);
+          }
           break;
         case 'note':
           await _writeCollectionDoc('notes', op.entityId, op.payload);
@@ -595,6 +625,38 @@ class FirestoreSyncService {
         errorMessage: e.toString(),
       );
       return docId;
+    }
+  }
+
+  /// Elimina de forma independiente un subrayado en `users/{uid}/highlights/{docId}`
+  /// usando exclusivamente el ID remoto determinista derivado de [VerseIdentity].
+  Future<bool> deleteHighlight(VerseIdentity identity) async {
+    if (!_hasUser) return false;
+    final docId = identity.remoteDocId('hl');
+    try {
+      await _deleteCollectionDoc('highlights', docId);
+      return true;
+    } catch (e) {
+      debugPrint('FirestoreSyncService deleteHighlight enqueued: $e');
+      await _queue.enqueue(
+        uid: _uid,
+        entityType: 'highlight',
+        entityId: docId,
+        canonicalKey: identity.canonicalKey,
+        operation: 'delete',
+        payload: {
+          'uid': _uid,
+          'remote_id': docId,
+          'canonical_key': identity.canonicalKey,
+          'edition_code': identity.editionCode,
+          'schema_version': identity.schemaVersion,
+          'libro_id': identity.libroId,
+          'capitulo': identity.capitulo,
+          'versiculo': identity.versiculo,
+        },
+        errorMessage: e.toString(),
+      );
+      return false;
     }
   }
 

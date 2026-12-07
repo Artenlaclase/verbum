@@ -120,6 +120,25 @@ class BibleCorpusIndex {
     );
   }
 
+  /// Carga el corpus real de forma asíncrona mediante un cargador de assets
+  /// (por ejemplo `rootBundle.loadString`), compatible con Flutter móvil, desktop y Web.
+  static Future<BibleCorpusIndex> fromAssetLoader(
+    Future<String> Function(String assetPath) loadString, {
+    String editionCode = VerseIdentity.defaultEditionCode,
+    String assetDirectory = 'assets/bible/books',
+    int bookCount = 66,
+  }) async {
+    final booksJson = <int, Map<String, dynamic>>{};
+    for (int libroId = 1; libroId <= bookCount; libroId++) {
+      final raw = await loadString('$assetDirectory/$libroId.json');
+      booksJson[libroId] = jsonDecode(raw) as Map<String, dynamic>;
+    }
+    return BibleCorpusIndex.fromBookJsonMap(
+      booksJson,
+      editionCode: editionCode,
+    );
+  }
+
   /// Verifica si `(libroId, capitulo, versiculo)` existe en este corpus.
   bool containsVerse(int libroId, int capitulo, int versiculo) {
     return _verses[libroId]?[capitulo]?.containsKey(versiculo) ?? false;

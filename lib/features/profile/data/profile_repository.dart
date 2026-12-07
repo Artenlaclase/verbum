@@ -1191,7 +1191,78 @@ class ProfileRepository {
       return;
     }
 
-    await _firestore.addHighlight(hlMap);
+    if (identity != null) {
+      await _firestore.addHighlight(
+        highlightModel.toExtendedMap(),
+        identity: identity,
+      );
+    } else {
+      await _firestore.addHighlight(hlMap);
+    }
+  }
+
+  /// Elimina en SQLite únicamente el subrayado correspondiente a `(perfil_id, canonical_key)`,
+  /// sin tocar otros versículos que compartan ID legado ni registros históricos ambiguos.
+  Future<void> removeHighlightSqlite(
+    VerseIdentity identity, {
+    int perfilId = 1,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    await db.delete(
+      'subrayados',
+      where: 'perfil_id = ? AND canonical_key = ?',
+      whereArgs: [perfilId, identity.canonicalKey],
+    );
+  }
+
+  /// Elimina en SharedPreferences (Web) únicamente el subrayado del `uid` con igual `canonicalKey`,
+  /// sin afectar otros versículos, ediciones ni registros históricos ambiguos.
+  Future<void> removeHighlightWeb(
+    VerseIdentity identity, {
+    required String uid,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = highlightsPrefsKeyForUid(cleanUid);
+    final existingList = List<String>.from(prefs.getStringList(key) ?? const []);
+    final beforeLen = existingList.length;
+
+    existingList.removeWhere((raw) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        return m['canonical_key'] == identity.canonicalKey;
+      } catch (_) {
+        return false;
+      }
+    });
+
+    if (existingList.length != beforeLen) {
+      await prefs.setStringList(key, existingList);
+    }
+  }
+
+  /// Elimina un subrayado de forma independiente usando [VerseIdentity] en SQLite, Web y Firestore.
+  Future<void> removeHighlight(VerseIdentity identity) async {
+    if (!_isAuthenticated) return;
+
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        await removeHighlightSqlite(identity, perfilId: 1);
+      } catch (e) {
+        debugPrint('ProfileRepository removeHighlight SQLite warning: $e');
+      }
+    }
+
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      await removeHighlightWeb(identity, uid: uid);
+    }
+
+    await _firestore.deleteHighlight(identity);
   }
 
   Future<List<UserHighlight>> getHighlightsForChapter(int libroId, int capitulo) async {

@@ -32,7 +32,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   List<BibleVerse> _verses = [];
   bool _isLoading = true;
   double _fontSize = 18.0;
-  Map<int, String> _highlights = {}; // versiculoId -> hex color
+  Map<String, String> _highlights = {}; // canonicalKey -> hex color
 
   @override
   void initState() {
@@ -48,7 +48,11 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
 
     final verses = await repo.getVerses(widget.book.id, _currentChapter);
     final hlList = await profileRepo.getHighlightsForChapter(widget.book.id, _currentChapter);
-    final hlMap = {for (var h in hlList) h.versiculoId: h.color};
+    final hlMap = <String, String>{
+      for (final h in hlList)
+        if (h.canonicalKey != null && h.canonicalKey!.isNotEmpty)
+          h.canonicalKey!: h.color,
+    };
 
     // Registrar en historial de lectura
     await profileRepo.logReading(
@@ -148,7 +152,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
               itemCount: _verses.length,
               itemBuilder: (context, index) {
                 final verse = _verses[index];
-                final highlightColorHex = _highlights[verse.id];
+                final highlightColorHex = _highlights[verse.canonicalKey];
 
                 Color? highlightBg;
                 if (highlightColorHex != null) {
@@ -271,6 +275,36 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                     ],
                   ),
                 ),
+                if (_highlights.containsKey(verse.canonicalKey))
+                  Semantics(
+                    button: true,
+                    label: 'Quitar subrayado',
+                    child: ListTile(
+                      leading: const Icon(Icons.format_color_reset_rounded, color: Colors.grey),
+                      title: const Text('Quitar subrayado'),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        if (!_requireAuthForStudy('eliminar subrayados')) return;
+                        final profileRepo = ref.read(profileRepositoryProvider);
+                        try {
+                          await profileRepo.removeHighlight(verse.identity);
+                          ref.invalidate(readingStatsProvider);
+                          if (!mounted) return;
+                          setState(() {
+                            _highlights.remove(verse.canonicalKey);
+                          });
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Subrayado eliminado')),
+                          );
+                        } catch (e) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(e.toString())),
+                          );
+                        }
+                      },
+                    ),
+                  ),
                 ListTile(
                   leading: const Icon(Icons.share_rounded, color: AppTheme.primaryGold),
                   title: const Text('Compartir versículo', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -355,7 +389,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
 
   Widget _buildColorDot(BibleVerse verse, String colorHex, String colorName) {
     final isSelected =
-        _highlights[verse.id]?.toUpperCase() == colorHex.toUpperCase();
+        _highlights[verse.canonicalKey]?.toUpperCase() == colorHex.toUpperCase();
     return Semantics(
       button: true,
       selected: isSelected,
@@ -370,15 +404,31 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
             if (!_requireAuthForStudy('subrayar versículos')) return;
             final profileRepo = ref.read(profileRepositoryProvider);
             try {
-              await profileRepo.addHighlight(verse.id, colorHex);
-              ref.invalidate(readingStatsProvider);
-              if (!mounted) return;
-              setState(() {
-                _highlights[verse.id] = colorHex;
-              });
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Versículo resaltado en $colorName')),
-              );
+              if (isSelected) {
+                await profileRepo.removeHighlight(verse.identity);
+                ref.invalidate(readingStatsProvider);
+                if (!mounted) return;
+                setState(() {
+                  _highlights.remove(verse.canonicalKey);
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Subrayado eliminado')),
+                );
+              } else {
+                await profileRepo.addHighlight(
+                  verse.id,
+                  colorHex,
+                  identity: verse.identity,
+                );
+                ref.invalidate(readingStatsProvider);
+                if (!mounted) return;
+                setState(() {
+                  _highlights[verse.canonicalKey] = colorHex;
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Versículo resaltado en $colorName')),
+                );
+              }
             } catch (e) {
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
