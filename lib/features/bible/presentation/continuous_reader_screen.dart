@@ -14,6 +14,7 @@ import '../../profile/models/bookmark.dart';
 import '../../profile/models/saved_passage.dart';
 import '../models/bible_book.dart';
 import '../models/bible_verse.dart';
+import 'widgets/passage_range_helper.dart';
 import 'widgets/verse_notes_sheet.dart';
 
 class ContinuousReaderScreen extends ConsumerStatefulWidget {
@@ -62,6 +63,44 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
   double _fontSize = 19.0;
   String _colorMode = 'sepia'; // 'sepia', 'dark', 'light'
   final Map<String, String> _highlights = {}; // canonicalKey -> hex color
+  BibleVerse? _rangeAnchor;
+  VerseRangeSelection? _activeRange;
+
+  List<BibleVerse> get _allLoadedVerses =>
+      _loadedBlocks.expand((b) => b.verses).toList();
+
+  void _startRangeSelection(BibleVerse verse) {
+    final range = VerseRangeSelection.build(
+      availableVerses: _allLoadedVerses,
+      anchor: verse,
+      target: verse,
+    );
+    if (range == null) return;
+    setState(() {
+      _rangeAnchor = verse;
+      _activeRange = range;
+    });
+  }
+
+  void _extendRangeSelection(BibleVerse target) {
+    final anchor = _rangeAnchor;
+    if (anchor == null) return;
+    final range = VerseRangeSelection.build(
+      availableVerses: _allLoadedVerses,
+      anchor: anchor,
+      target: target,
+    );
+    if (range != null) {
+      setState(() => _activeRange = range);
+    }
+  }
+
+  void _clearRangeSelection() {
+    setState(() {
+      _rangeAnchor = null;
+      _activeRange = null;
+    });
+  }
 
   Timer? _autoSaveTimer;
   bool _controlsVisible = true;
@@ -350,19 +389,31 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                         ),
                         children: block.verses.expand((verse) {
                           final highlightColorHex = _highlights[verse.canonicalKey];
+                          final isInRange = _activeRange?.containsVerse(verse) ?? false;
                           Color? highlightBg;
-                          if (highlightColorHex != null) {
+                          if (isInRange) {
+                            highlightBg = AppTheme.primaryGold.withValues(alpha: 0.28);
+                          } else if (highlightColorHex != null) {
                             try {
                               final cleanHex = highlightColorHex.replaceAll('#', '');
                               highlightBg = Color(int.parse('0x55$cleanHex'));
                             } catch (_) {}
                           }
 
+                          void handleVerseTap() {
+                            if (_activeRange != null) {
+                              _extendRangeSelection(verse);
+                            } else {
+                              _showVerseContextMenu(verse, block.book.nombre);
+                            }
+                          }
+
                           return [
                             WidgetSpan(
                               alignment: PlaceholderAlignment.middle,
                               child: GestureDetector(
-                                onTap: () => _showVerseContextMenu(verse, block.book.nombre),
+                                onTap: handleVerseTap,
+                                onLongPress: () => _startRangeSelection(verse),
                                 child: Padding(
                                   padding: const EdgeInsets.only(left: 6.0, right: 6.0),
                                   child: Text(
@@ -382,7 +433,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                                   ? TextStyle(backgroundColor: highlightBg)
                                   : null,
                               recognizer: TapGestureRecognizer()
-                                ..onTap = () => _showVerseContextMenu(verse, block.book.nombre),
+                                ..onTap = handleVerseTap,
                             ),
                           ];
                         }).toList(),
@@ -392,6 +443,22 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                 );
               },
             ),
+      bottomNavigationBar: _activeRange != null
+          ? VerseSelectionBar(
+              selection: _activeRange!,
+              onCancel: _clearRangeSelection,
+              onSave: () {
+                final selection = _activeRange;
+                if (selection == null) return;
+                if (!_requireAuthForStudy('guardar pasajes favoritos')) return;
+                _showSavePassageDialog(
+                  selection.start,
+                  selection.displayReference,
+                  rangeSelection: selection,
+                );
+              },
+            )
+          : null,
     );
   }
 
@@ -404,7 +471,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -441,6 +508,15 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                     Navigator.pop(ctx);
                     if (!_requireAuthForStudy('guardar pasajes favoritos')) return;
                     _showSavePassageDialog(verse, fullRef);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.checklist_rounded, color: AppTheme.primaryGold),
+                  title: const Text('Seleccionar pasaje (rango)'),
+                  subtitle: const Text('Elegir varios versículos consecutivos'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _startRangeSelection(verse);
                   },
                 ),
                 ListTile(
@@ -675,11 +751,17 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
     );
   }
 
-  void _showSavePassageDialog(BibleVerse verse, String fullRef) {
+  void _showSavePassageDialog(
+    BibleVerse verse,
+    String fullRef, {
+    VerseRangeSelection? rangeSelection,
+  }) {
     final titleController = TextEditingController();
     final noteController = TextEditingController();
     String selectedTag = 'Fe';
     String selectedColor = '#C9A227';
+    final displayRef = rangeSelection?.displayReference ?? fullRef;
+    final displayText = rangeSelection?.combinedText ?? verse.texto;
 
     final tags = ['Fe', 'Oración', 'Consuelo', 'Esperanza', 'Gratitud', 'Amor', 'Paz', 'Sabiduría'];
     final colors = [
@@ -709,12 +791,14 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      fullRef,
+                      displayRef,
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '"${verse.texto}"',
+                      '"$displayText"',
+                      maxLines: 6,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: Colors.grey),
                     ),
                     const SizedBox(height: 16),
@@ -812,23 +896,38 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                       }
                     }
 
-                    final passage = SavedPassage(
-                      perfilId: 1,
-                      titulo: titleController.text.trim().isNotEmpty ? titleController.text.trim() : null,
-                      referenciaInicio: fullRef,
-                      libroId: verse.libroId,
-                      capituloInicio: verse.capitulo,
-                      versiculoInicio: verse.numero,
-                      textoSnapshot: verse.texto,
-                      etiqueta: selectedTag,
-                      color: selectedColor,
-                      fechaGuardado: DateTime.now(),
-                      notas: noteController.text.trim().isNotEmpty ? noteController.text.trim() : null,
-                    );
+                    final passage = rangeSelection != null
+                        ? rangeSelection.toSavedPassage(
+                            perfilId: 1,
+                            titulo: titleController.text,
+                            etiqueta: selectedTag,
+                            color: selectedColor,
+                            notas: noteController.text,
+                          )
+                        : SavedPassage(
+                            perfilId: 1,
+                            titulo: titleController.text.trim().isNotEmpty ? titleController.text.trim() : null,
+                            referenciaInicio: fullRef,
+                            libroId: verse.libroId,
+                            capituloInicio: verse.capitulo,
+                            versiculoInicio: verse.numero,
+                            textoSnapshot: verse.texto,
+                            etiqueta: selectedTag,
+                            color: selectedColor,
+                            fechaGuardado: DateTime.now(),
+                            notas: noteController.text.trim().isNotEmpty ? noteController.text.trim() : null,
+                            editionCode: verse.editionCode,
+                            schemaVersion: verse.schemaVersion,
+                            canonicalStartKey: verse.canonicalKey,
+                            canonicalEndKey: verse.canonicalKey,
+                          );
 
                     await profileRepo.savePassage(passage);
                     ref.invalidate(savedPassagesProvider);
                     ref.invalidate(readingStatsProvider);
+                    if (rangeSelection != null && mounted) {
+                      _clearRangeSelection();
+                    }
 
                     if (dCtx.mounted) Navigator.pop(dCtx);
                     if (mounted) {
