@@ -233,6 +233,20 @@ class SyncQueueService {
       normalizedPayload['canonical_key'] = effectiveCanonicalKey;
     }
 
+    // Normalizar y validar verse_keys en operaciones de pasajes
+    if (entityType == 'passage' && normalizedPayload.containsKey('verse_keys')) {
+      final rawVerseKeys = normalizedPayload['verse_keys'];
+      if (rawVerseKeys is List) {
+        final keys = rawVerseKeys.map((e) => e.toString()).toList();
+        if (operation == 'upsert' && keys.isEmpty) {
+          throw ArgumentError(
+            'SyncQueueService enqueue rechazado: pasaje con verse_keys vacío.',
+          );
+        }
+        normalizedPayload['verse_keys'] = keys;
+      }
+    }
+
     final isAmbiguous = _isAmbiguousAnnotationPayload(
       entityType,
       effectiveCanonicalKey,
@@ -259,7 +273,29 @@ class SyncQueueService {
         : errorMessage;
 
     if (existingIdx >= 0) {
-      queue[existingIdx] = queue[existingIdx].copyWith(
+      final existing = queue[existingIdx];
+
+      // En pasajes: una eliminación pendiente prevalece sobre cualquier upsert tardío,
+      // y un upsert antiguo (updated_at anterior) nunca puede sobrescribir uno más reciente
+      // ni restaurar versículos ya retirados.
+      if (entityType == 'passage' && operation == 'upsert') {
+        if (existing.operation == 'delete') {
+          return;
+        }
+        final existingTs = DateTime.tryParse(
+          existing.payload['updated_at']?.toString() ?? '',
+        );
+        final incomingTs = DateTime.tryParse(
+          normalizedPayload['updated_at']?.toString() ?? '',
+        );
+        if (existingTs != null &&
+            incomingTs != null &&
+            incomingTs.isBefore(existingTs)) {
+          return;
+        }
+      }
+
+      queue[existingIdx] = existing.copyWith(
         canonicalKey: effectiveCanonicalKey,
         operation: operation,
         payload: normalizedPayload,
