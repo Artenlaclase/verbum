@@ -10,6 +10,8 @@ import '../../../core/services/entitlement_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/services/sync_queue_service.dart';
 import '../../../core/utils/id_generator.dart';
+import '../../../core/utils/legacy_verse_id_resolver.dart';
+import '../../../core/utils/verse_identity.dart';
 import '../../bible/data/bible_initial_data.dart';
 import '../models/bookmark.dart';
 import '../models/reading_history.dart';
@@ -30,12 +32,26 @@ class PlanLimitExceededException implements Exception {
 
 class ProfileRepository {
   final DatabaseHelper _dbHelper;
+  final Database? _databaseOverride;
+  final LegacyVerseIdResolver? _legacyResolver;
+  final bool? _isAuthenticatedOverride;
 
-  ProfileRepository({DatabaseHelper? dbHelper})
-      : _dbHelper = dbHelper ?? DatabaseHelper.instance;
+  ProfileRepository({
+    DatabaseHelper? dbHelper,
+    Database? databaseOverride,
+    LegacyVerseIdResolver? legacyResolver,
+    bool? isAuthenticatedOverride,
+  })  : _dbHelper = dbHelper ?? DatabaseHelper.instance,
+        _databaseOverride = databaseOverride,
+        _legacyResolver = legacyResolver,
+        _isAuthenticatedOverride = isAuthenticatedOverride;
 
-  bool get _isAuthenticated => AuthService.instance.isSignedIn;
+  bool get _isAuthenticated =>
+      _isAuthenticatedOverride ?? AuthService.instance.isSignedIn;
   FirestoreSyncService get _firestore => FirestoreSyncService.instance;
+
+  Future<Database?> _getDatabase() async =>
+      _databaseOverride ?? await _dbHelper.database;
 
   // ==================== LIMPIEZA AL CERRAR SESIÓN (VOLVER A CERO) ====================
 
@@ -495,7 +511,281 @@ class ProfileRepository {
     }
   }
 
-  Future<void> addHighlight(int versiculoId, String color) async {
+  /// Guarda un subrayado en SQLite v3 utilizando `toExtendedMap()`.
+  /// - Cuando tiene `canonicalKey`, garantiza un único subrayado activo por `(perfil_id, canonical_key)`
+  ///   sin tocar registros de otros versículos ni registros históricos ambiguos (`canonical_key IS NULL`).
+  /// - Cuando no tiene `canonicalKey` (ruta legada), reemplaza únicamente filas legadas del mismo
+  ///   `(perfil_id, versiculo_id)` con `canonical_key IS NULL`.
+  Future<void> saveHighlightSqlite(
+    UserHighlight highlight, {
+    String? remoteId,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+
+    final nowIso = DateTime.now().toIso8601String();
+    final canonicalKey = highlight.canonicalKey;
+    final resolvedRemoteId = remoteId ??
+        (highlight.identity != null
+            ? highlight.identity!.remoteDocId('hl')
+            : 'hl_v_${highlight.versiculoId}');
+
+    final extended = Map<String, dynamic>.from(highlight.toExtendedMap())
+      ..remove('referencia')
+      ..remove('versiculo_texto')
+      ..['remote_id'] = resolvedRemoteId
+      ..['updated_at'] = nowIso;
+
+    await db.transaction((txn) async {
+      if (canonicalKey != null && canonicalKey.isNotEmpty) {
+        await txn.delete(
+          'subrayados',
+          where: 'perfil_id = ? AND canonical_key = ? AND deleted_at IS NULL',
+          whereArgs: [highlight.perfilId, canonicalKey],
+        );
+      } else {
+        await txn.delete(
+          'subrayados',
+          where:
+              'perfil_id = ? AND versiculo_id = ? AND canonical_key IS NULL AND deleted_at IS NULL',
+          whereArgs: [highlight.perfilId, highlight.versiculoId],
+        );
+      }
+      await txn.insert(
+        'subrayados',
+        extended,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  /// Consulta el subrayado activo en SQLite mediante clave canónica (`canonical_key`),
+  /// sin depender del ID legado. Si no existe registro v3 y hay [LegacyVerseIdResolver],
+  /// intenta recuperar únicamente registros históricos inequívocos (jamás ambiguos).
+  Future<UserHighlight?> getHighlightByCanonicalKeySqlite(
+    String canonicalKey, {
+    int perfilId = 1,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return null;
+
+    final directRows = await db.query(
+      'subrayados',
+      where: 'perfil_id = ? AND canonical_key = ? AND deleted_at IS NULL',
+      whereArgs: [perfilId, canonicalKey],
+      orderBy: 'updated_at DESC, id DESC',
+      limit: 1,
+    );
+    if (directRows.isNotEmpty) {
+      return UserHighlight.fromMap(directRows.first);
+    }
+
+    final resolver = _legacyResolver;
+    if (resolver == null) return null;
+
+    final VerseIdentity target;
+    try {
+      target = VerseIdentity.parseCanonicalKey(canonicalKey);
+    } catch (_) {
+      return null;
+    }
+
+    final legacyRows = await db.query(
+      'subrayados',
+      where: 'perfil_id = ? AND canonical_key IS NULL AND deleted_at IS NULL',
+      whereArgs: [perfilId],
+      orderBy: 'updated_at DESC, id DESC',
+    );
+    for (final row in legacyRows) {
+      final candidate = UserHighlight.fromMap(row);
+      final resolution = candidate.resolveIdentity(
+        resolver,
+        assumedSchemaVersion: 1,
+        assumedEditionCode: target.editionCode,
+      );
+      if ((resolution.status == VerseResolutionStatus.unambiguous ||
+              resolution.status == VerseResolutionStatus.valid) &&
+          resolution.resolved?.canonicalKey == target.canonicalKey) {
+        return candidate.applyResolution(resolution);
+      }
+    }
+    return null;
+  }
+
+  /// Consulta los subrayados activos de un capítulo en SQLite mediante clave canónica
+  /// (`<EDICION>:<libroId>:<capitulo>:%`) y recuperación segura de históricos inequívocos.
+  /// Los registros históricos ambiguos permanecen intactos y no se asignan a ningún capítulo.
+  Future<List<UserHighlight>> getHighlightsForChapterSqlite(
+    int libroId,
+    int capitulo, {
+    int perfilId = 1,
+    String editionCode = VerseIdentity.defaultEditionCode,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return [];
+
+    final prefix = '${editionCode.trim().toUpperCase()}:$libroId:$capitulo:';
+    final canonicalRows = await db.query(
+      'subrayados',
+      where: 'perfil_id = ? AND canonical_key LIKE ? AND deleted_at IS NULL',
+      whereArgs: [perfilId, '$prefix%'],
+      orderBy: 'updated_at DESC, id DESC',
+    );
+
+    final byCanonicalKey = <String, UserHighlight>{};
+    for (final row in canonicalRows) {
+      final hl = UserHighlight.fromMap(row);
+      final key = hl.canonicalKey;
+      if (key != null && !byCanonicalKey.containsKey(key)) {
+        byCanonicalKey[key] = hl;
+      }
+    }
+
+    final resolver = _legacyResolver;
+    if (resolver != null) {
+      final legacyRows = await db.query(
+        'subrayados',
+        where: 'perfil_id = ? AND canonical_key IS NULL AND deleted_at IS NULL',
+        whereArgs: [perfilId],
+        orderBy: 'updated_at DESC, id DESC',
+      );
+      for (final row in legacyRows) {
+        final candidate = UserHighlight.fromMap(row);
+        final resolution = candidate.resolveIdentity(
+          resolver,
+          assumedSchemaVersion: 1,
+          assumedEditionCode: editionCode,
+        );
+        final resolved = resolution.resolved;
+        if (resolved != null &&
+            (resolution.status == VerseResolutionStatus.unambiguous ||
+                resolution.status == VerseResolutionStatus.valid) &&
+            resolved.libroId == libroId &&
+            resolved.capitulo == capitulo &&
+            resolved.editionCode == editionCode.trim().toUpperCase() &&
+            !byCanonicalKey.containsKey(resolved.canonicalKey)) {
+          byCanonicalKey[resolved.canonicalKey] =
+              candidate.applyResolution(resolution);
+        }
+      }
+    }
+
+    final result = byCanonicalKey.values.toList()
+      ..sort((a, b) => (a.versiculo ?? 0).compareTo(b.versiculo ?? 0));
+    return result;
+  }
+
+  /// Guarda una nota en SQLite v3 utilizando `toExtendedMap()`, permitiendo múltiples
+  /// notas diferentes para el mismo usuario y versículo (`canonical_key`).
+  Future<void> saveNoteSqlite(
+    UserNote note, {
+    String? remoteId,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+
+    final resolvedRemoteId = remoteId ?? IdGenerator.uuidV4();
+    final extended = Map<String, dynamic>.from(note.toExtendedMap())
+      ..remove('referencia')
+      ..remove('versiculo_texto')
+      ..['remote_id'] = resolvedRemoteId;
+
+    await db.insert(
+      'notas',
+      extended,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Consulta todas las notas activas de un versículo en SQLite mediante clave canónica
+  /// (`canonical_key`), permitiendo múltiples notas y recuperando históricos inequívocos
+  /// sin asignar ni alterar registros ambiguos.
+  Future<List<UserNote>> getNotesByCanonicalKeySqlite(
+    String canonicalKey, {
+    int perfilId = 1,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return [];
+
+    final directRows = await db.query(
+      'notas',
+      where: 'perfil_id = ? AND canonical_key = ? AND deleted_at IS NULL',
+      whereArgs: [perfilId, canonicalKey],
+      orderBy: 'fecha_modificacion DESC, id DESC',
+    );
+    final results = directRows.map((m) => UserNote.fromMap(m)).toList();
+
+    final resolver = _legacyResolver;
+    if (resolver != null) {
+      VerseIdentity? target;
+      try {
+        target = VerseIdentity.parseCanonicalKey(canonicalKey);
+      } catch (_) {
+        target = null;
+      }
+      if (target != null) {
+        final legacyRows = await db.query(
+          'notas',
+          where: 'perfil_id = ? AND canonical_key IS NULL AND deleted_at IS NULL',
+          whereArgs: [perfilId],
+          orderBy: 'fecha_modificacion DESC, id DESC',
+        );
+        for (final row in legacyRows) {
+          final candidate = UserNote.fromMap(row);
+          final resolution = candidate.resolveIdentity(
+            resolver,
+            assumedSchemaVersion: 1,
+            assumedEditionCode: target.editionCode,
+          );
+          if ((resolution.status == VerseResolutionStatus.unambiguous ||
+                  resolution.status == VerseResolutionStatus.valid) &&
+              resolution.resolved?.canonicalKey == target.canonicalKey) {
+            results.add(candidate.applyResolution(resolution));
+          }
+        }
+      }
+    }
+
+    results.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+    return results;
+  }
+
+  /// Recupera todas las notas activas de SQLite enriqueciendo en memoria los registros
+  /// históricos inequívocos mediante [LegacyVerseIdResolver] y conservando intactos los ambiguos.
+  Future<List<UserNote>> getAllNotesSqlite({
+    int perfilId = 1,
+    String editionCode = VerseIdentity.defaultEditionCode,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return [];
+
+    final rows = await db.query(
+      'notas',
+      where: 'perfil_id = ? AND deleted_at IS NULL',
+      whereArgs: [perfilId],
+      orderBy: 'fecha_modificacion DESC, id DESC',
+    );
+
+    final resolver = _legacyResolver;
+    return rows.map((row) {
+      final note = UserNote.fromMap(row);
+      if (note.canonicalKey == null && resolver != null) {
+        final resolution = note.resolveIdentity(
+          resolver,
+          assumedSchemaVersion: 1,
+          assumedEditionCode: editionCode,
+        );
+        return note.applyResolution(resolution);
+      }
+      return note;
+    }).toList();
+  }
+
+  Future<void> addHighlight(
+    int versiculoId,
+    String color, {
+    VerseIdentity? identity,
+  }) async {
     if (!_isAuthenticated) return;
 
     final prefs = await SharedPreferences.getInstance();
@@ -512,7 +802,8 @@ class ProfileRepository {
       await _enforceAnnotationLimit();
     }
 
-    final nowIso = DateTime.now().toIso8601String();
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
     // Identificador determinista por versículo: evita duplicados al cambiar de color
     final remoteId = 'hl_v_$versiculoId';
     final hlMap = {
@@ -524,11 +815,27 @@ class ProfileRepository {
       'updated_at': nowIso,
     };
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
-        await db.delete('subrayados', where: 'versiculo_id = ?', whereArgs: [versiculoId]);
-        await db.insert('subrayados', hlMap, conflictAlgorithm: ConflictAlgorithm.replace);
+        final highlightModel = identity != null
+            ? UserHighlight.withIdentity(
+                perfilId: 1,
+                identity: identity,
+                versiculoId: versiculoId,
+                color: color,
+                fechaCreacion: now,
+              )
+            : UserHighlight(
+                perfilId: 1,
+                versiculoId: versiculoId,
+                color: color,
+                fechaCreacion: now,
+              );
+        await saveHighlightSqlite(
+          highlightModel,
+          remoteId: identity != null ? identity.remoteDocId('hl') : remoteId,
+        );
       } catch (e) {
         debugPrint('ProfileRepository addHighlight SQLite warning: $e');
       }
@@ -551,18 +858,13 @@ class ProfileRepository {
   Future<List<UserHighlight>> getHighlightsForChapter(int libroId, int capitulo) async {
     if (!_isAuthenticated) return [];
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
-        final maps = await db.rawQuery('''
-          SELECT s.*, v.texto AS versiculo_texto, l.abreviatura || ' ' || v.capitulo || ':' || v.numero AS referencia
-          FROM subrayados s
-          JOIN versiculos v ON s.versiculo_id = v.id
-          JOIN libros l ON v.libro_id = l.id
-          WHERE s.perfil_id = 1 AND v.libro_id = ? AND v.capitulo = ?
-        ''', [libroId, capitulo]);
-        if (maps.isNotEmpty) {
-          return maps.map((m) => UserHighlight.fromMap(m)).toList();
+        final sqliteHighlights =
+            await getHighlightsForChapterSqlite(libroId, capitulo);
+        if (sqliteHighlights.isNotEmpty) {
+          return sqliteHighlights;
         }
       } catch (e) {
         debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
@@ -591,11 +893,16 @@ class ProfileRepository {
     return filtered;
   }
 
-  Future<void> addNote(int versiculoId, String contenido) async {
+  Future<void> addNote(
+    int versiculoId,
+    String contenido, {
+    VerseIdentity? identity,
+  }) async {
     if (!_isAuthenticated) return;
     await _enforceAnnotationLimit();
 
-    final nowIso = DateTime.now().toIso8601String();
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
     final remoteId = IdGenerator.uuidV4();
     final noteMap = {
       'remote_id': remoteId,
@@ -606,10 +913,26 @@ class ProfileRepository {
       'fecha_modificacion': nowIso,
     };
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
-        await db.insert('notas', noteMap, conflictAlgorithm: ConflictAlgorithm.replace);
+        final noteModel = identity != null
+            ? UserNote.withIdentity(
+                perfilId: 1,
+                identity: identity,
+                versiculoId: versiculoId,
+                contenido: contenido,
+                fechaCreacion: now,
+                fechaModificacion: now,
+              )
+            : UserNote(
+                perfilId: 1,
+                versiculoId: versiculoId,
+                contenido: contenido,
+                fechaCreacion: now,
+                fechaModificacion: now,
+              );
+        await saveNoteSqlite(noteModel, remoteId: remoteId);
       } catch (e) {
         debugPrint('ProfileRepository addNote SQLite warning: $e');
       }
@@ -626,19 +949,12 @@ class ProfileRepository {
   Future<List<UserNote>> getAllNotes() async {
     if (!_isAuthenticated) return [];
 
-    final db = await _dbHelper.database;
+    final db = await _getDatabase();
     if (db != null) {
       try {
-        final maps = await db.rawQuery('''
-          SELECT n.*, v.texto AS versiculo_texto, l.nombre || ' ' || v.capitulo || ':' || v.numero AS referencia
-          FROM notas n
-          JOIN versiculos v ON n.versiculo_id = v.id
-          JOIN libros l ON v.libro_id = l.id
-          WHERE n.perfil_id = 1
-          ORDER BY n.fecha_modificacion DESC
-        ''');
-        if (maps.isNotEmpty) {
-          return maps.map((m) => UserNote.fromMap(m)).toList();
+        final sqliteNotes = await getAllNotesSqlite();
+        if (sqliteNotes.isNotEmpty) {
+          return sqliteNotes;
         }
       } catch (e) {
         debugPrint('ProfileRepository getAllNotes SQLite warning: $e');
