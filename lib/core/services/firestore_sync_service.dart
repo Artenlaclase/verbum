@@ -408,8 +408,44 @@ class FirestoreSyncService {
     return all.where((p) => p.containsIdentity(target)).toList();
   }
 
+  void _validatePassageSelectionOrThrow(SavedPassage passage) {
+    if (passage.hasInvalidEmptySelection) {
+      throw ArgumentError(
+        'FirestoreSyncService savePassage rechazado: verseKeys no puede estar vacío.',
+      );
+    }
+    if (passage.verseKeys != null) {
+      final validated = SavedPassage.validateVerseKeys(
+        passage.verseKeys!,
+        expectedEditionCode: passage.editionCode,
+        expectedLibroId: passage.libroId,
+      );
+      if (_legacyResolver != null) {
+        for (final identity in validated) {
+          final res = _legacyResolver.resolve(
+            LegacyVerseRecord.fromResolved(identity),
+          );
+          if (res.status != VerseResolutionStatus.valid) {
+            throw ArgumentError(
+              'FirestoreSyncService savePassage rechazado: '
+              '${identity.canonicalKey} no existe en el corpus (${res.reason}).',
+            );
+          }
+        }
+      }
+    } else if (!passage.isSelectionValid()) {
+      throw ArgumentError(
+        'FirestoreSyncService savePassage rechazado: rango inválido (${passage.canonicalRangeKey}).',
+      );
+    }
+  }
+
   Future<String> savePassage(SavedPassage passage) async {
     if (!_hasUser) return '';
+
+    // Validar selección antes de escribir o encolar en Firestore
+    _validatePassageSelectionOrThrow(passage);
+
     final docId = (passage.remoteId != null && passage.remoteId!.isNotEmpty)
         ? passage.remoteId!
         : IdGenerator.deterministicId(
@@ -417,14 +453,25 @@ class FirestoreSyncService {
             '${passage.canonicalRangeKey}|${passage.fechaGuardado.toIso8601String()}',
           );
 
-    final nowIso = DateTime.now().toIso8601String();
+    // Respetar tombstones locales para no resucitar un pasaje eliminado
+    final deletedIds = await _getDeletedPassageIds();
+    if (deletedIds.contains(docId)) {
+      debugPrint(
+        'FirestoreSyncService savePassage omitido: $docId tiene tombstone de eliminación.',
+      );
+      return '';
+    }
+
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
     final payload = {
       ...passage
-          .copyWith(remoteId: docId, updatedAt: DateTime.now())
+          .copyWith(remoteId: docId, updatedAt: now)
           .toExtendedMap(),
       'uid': _uid,
       'remote_id': docId,
       'updated_at': nowIso,
+      'deleted': false,
     };
 
     try {

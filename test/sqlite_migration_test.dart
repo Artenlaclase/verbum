@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -5,6 +6,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:verbum/core/database/database_helper.dart';
 import 'package:verbum/core/database/schema.dart';
 import 'package:verbum/core/utils/verse_identity.dart';
+import 'package:verbum/features/profile/models/saved_passage.dart';
 import 'package:verbum/features/profile/models/user_annotation.dart';
 
 const List<String> _v3IdentityColumns = [
@@ -154,7 +156,7 @@ void main() {
     }
   });
 
-  test('Migra base SQLite real v1 -> v3 preservando datos, registros ambiguos intactos, columnas v2/v3 y sync_queue sin duplicar al reabrir', () async {
+  test('Migra base SQLite real v1 -> v4 preservando datos, registros ambiguos intactos, columnas v2/v3/v4 y sync_queue sin duplicar al reabrir', () async {
     // 1. Crear base v1 real con datos ficticios representativos de Verbum v1.1
     final v1Db = await openDatabase(
       dbPath,
@@ -269,9 +271,9 @@ void main() {
     // 2. Ejecutar migración real mediante DatabaseHelper
     final v2Db = await DatabaseHelper.instance.openAtPath(dbPath);
 
-    // 3. Verificar versión de esquema actualizada a v3
+    // 3. Verificar versión de esquema actualizada a v4
     expect(await v2Db.getVersion(), DatabaseSchema.version);
-    expect(DatabaseSchema.version, 3);
+    expect(DatabaseSchema.version, 4);
 
     // 4. Verificar conservación exacta de todos los datos originales v1
     final passages = await v2Db.query('pasajes_guardados', orderBy: 'id ASC');
@@ -306,9 +308,11 @@ void main() {
     expect(parsedAmbiguousHl.canonicalKey, isNull);
     expect(parsedAmbiguousHl.identity, isNull);
 
-    // 5. Verificar nuevas columnas agregadas por migrationV1ToV2 y migrationV2ToV3
+    // 5. Verificar nuevas columnas agregadas por migrationV1ToV2, v2->v3 y v3->v4
     final passageCols = await _getColumns(v2Db, 'pasajes_guardados');
-    expect(passageCols, containsAll(['remote_id', 'updated_at', 'deleted_at']));
+    expect(passageCols, containsAll(['remote_id', 'updated_at', 'deleted_at', 'verse_keys_json']));
+    expect(passages[0]['verse_keys_json'], isNull);
+    expect(passages[1]['verse_keys_json'], isNull);
 
     final highlightCols = await _getColumns(v2Db, 'subrayados');
     expect(highlightCols, containsAll(['remote_id', 'updated_at', 'deleted_at', ..._v3IdentityColumns]));
@@ -349,11 +353,14 @@ void main() {
     await reopenedDb.close();
   });
 
-  test('Instalación limpia v3 crea columnas de identidad canónica e índices en notas y subrayados', () async {
-    final cleanPath = p.join(tempDir.path, 'verbum_v3_clean.db');
+  test('Instalación limpia v4 crea columnas de identidad canónica, verse_keys_json e índices', () async {
+    final cleanPath = p.join(tempDir.path, 'verbum_v4_clean.db');
     final db = await DatabaseHelper.instance.openAtPath(cleanPath);
 
-    expect(await db.getVersion(), 3);
+    expect(await db.getVersion(), 4);
+
+    final passageCols = await _getColumns(db, 'pasajes_guardados');
+    expect(passageCols, containsAll(['remote_id', 'updated_at', 'deleted_at', 'verse_keys_json']));
 
     final highlightCols = await _getColumns(db, 'subrayados');
     expect(highlightCols, containsAll(['versiculo_id', 'remote_id', ..._v3IdentityColumns]));
@@ -362,9 +369,41 @@ void main() {
     expect(noteCols, containsAll(['versiculo_id', 'remote_id', ..._v3IdentityColumns]));
 
     final indexes = await db.rawQuery(
-      "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_subrayados_canonical_key', 'idx_notas_canonical_key')",
+      "SELECT name FROM sqlite_master WHERE type='index' AND name IN "
+      "('idx_pasajes_perfil', 'idx_pasajes_etiqueta', 'idx_subrayados_canonical_key', 'idx_notas_canonical_key')",
     );
-    expect(indexes.length, 2);
+    expect(indexes.length, 4);
+
+    // Verificar persistencia de pasaje discontinuo (verse_keys_json) e histórico (NULL)
+    await db.insert('pasajes_guardados', {
+      'id': 1,
+      'remote_id': 'psg_clean_discont',
+      'perfil_id': 1,
+      'titulo': 'Salmo 23 selecto',
+      'referencia_inicio': 'Sal 23:1',
+      'referencia_fin': 'Sal 23:6',
+      'libro_id': 19,
+      'capitulo_inicio': 23,
+      'versiculo_inicio': 1,
+      'capitulo_fin': 23,
+      'versiculo_fin': 6,
+      'texto_snapshot': '1 JEHOVÁ es mi pastor... 6 Ciertamente...',
+      'etiqueta': 'Paz',
+      'color': '#2E7D32',
+      'fecha_guardado': '2026-12-07T12:00:00.000Z',
+      'verse_keys_json': jsonEncode([
+        'RVR09:19:23:1',
+        'RVR09:19:23:2',
+        'RVR09:19:23:4',
+        'RVR09:19:23:5',
+        'RVR09:19:23:6',
+      ]),
+    });
+    final storedPassages = await db.query('pasajes_guardados', orderBy: 'id ASC');
+    expect(storedPassages.length, 1);
+    final parsedDiscont = SavedPassage.fromMap(storedPassages.first);
+    expect(parsedDiscont.referenciaCompleta, 'Sal 23:1-2,4-6');
+    expect(parsedDiscont.isDiscontinuous, isTrue);
 
     // Verificar inserción y lectura compatible con UserHighlight / UserNote (contrato histórico y extendido)
     final now = DateTime.utc(2026, 12, 6, 15, 0, 0);
@@ -416,7 +455,7 @@ void main() {
     await db.close();
   });
 
-  test('Migra base SQLite real v2 -> v3 conservando datos, sync_queue y registros ambiguos intactos', () async {
+  test('Migra base SQLite real v2 -> v4 conservando datos, sync_queue, registros ambiguos y verse_keys_json = NULL', () async {
     final v2Path = p.join(tempDir.path, 'verbum_v2_fixture.db');
     final v2Db = await openDatabase(
       v2Path,
@@ -427,6 +466,25 @@ void main() {
         }
       },
     );
+
+    await v2Db.insert('pasajes_guardados', {
+      'id': 1,
+      'remote_id': 'psg_v2_sal23',
+      'perfil_id': 1,
+      'titulo': 'Salmo 23 v2',
+      'referencia_inicio': 'Sal 23:1',
+      'referencia_fin': 'Sal 23:6',
+      'libro_id': 19,
+      'capitulo_inicio': 23,
+      'versiculo_inicio': 1,
+      'capitulo_fin': 23,
+      'versiculo_fin': 6,
+      'texto_snapshot': 'JEHOVÁ es mi pastor...',
+      'etiqueta': 'Paz',
+      'color': '#2E7D32',
+      'fecha_guardado': '2026-11-01T09:00:00.000Z',
+      'updated_at': '2026-11-01T09:00:00.000Z',
+    });
 
     await v2Db.insert('subrayados', {
       'id': 1,
@@ -467,18 +525,25 @@ void main() {
     });
     await v2Db.close();
 
-    // Ejecutar migración real v2 -> v3
-    final v3Db = await DatabaseHelper.instance.openAtPath(v2Path);
-    expect(await v3Db.getVersion(), 3);
+    // Ejecutar migración real v2 -> v4
+    final v4Db = await DatabaseHelper.instance.openAtPath(v2Path);
+    expect(await v4Db.getVersion(), 4);
 
-    final highlightCols = await _getColumns(v3Db, 'subrayados');
-    final noteCols = await _getColumns(v3Db, 'notas');
+    final passageCols = await _getColumns(v4Db, 'pasajes_guardados');
+    final highlightCols = await _getColumns(v4Db, 'subrayados');
+    final noteCols = await _getColumns(v4Db, 'notas');
+    expect(passageCols, contains('verse_keys_json'));
     expect(highlightCols, containsAll(_v3IdentityColumns));
     expect(noteCols, containsAll(_v3IdentityColumns));
 
-    final highlights = await v3Db.query('subrayados', orderBy: 'id ASC');
-    final notes = await v3Db.query('notas', orderBy: 'id ASC');
-    final queue = await v3Db.query('sync_queue');
+    final passages = await v4Db.query('pasajes_guardados', orderBy: 'id ASC');
+    final highlights = await v4Db.query('subrayados', orderBy: 'id ASC');
+    final notes = await v4Db.query('notas', orderBy: 'id ASC');
+    final queue = await v4Db.query('sync_queue');
+
+    expect(passages.length, 1);
+    expect(passages.first['remote_id'], 'psg_v2_sal23');
+    expect(passages.first['verse_keys_json'], isNull);
 
     expect(highlights.length, 2);
     expect(highlights[0]['versiculo_id'], 101001);
@@ -499,12 +564,137 @@ void main() {
     expect(queue.length, 1);
     expect(queue.first['id'], 'op_v2_1');
 
-    await v3Db.close();
+    await v4Db.close();
 
     // Reapertura idempotente sin duplicaciones
     final reopened = await DatabaseHelper.instance.openAtPath(v2Path);
-    expect(await reopened.getVersion(), 3);
+    expect(await reopened.getVersion(), 4);
+    expect((await reopened.query('pasajes_guardados')).length, 1);
     expect((await reopened.query('subrayados')).length, 2);
+    expect((await reopened.query('notas')).length, 1);
+    expect((await reopened.query('sync_queue')).length, 1);
+    await reopened.close();
+  });
+
+  test('Migra base SQLite real v3 -> v4 conservando pasajes históricos con verse_keys_json = NULL, metadatos, índices y sync_queue', () async {
+    final v3Path = p.join(tempDir.path, 'verbum_v3_fixture.db');
+    final v3Db = await openDatabase(
+      v3Path,
+      version: 3,
+      onCreate: (db, version) async {
+        for (final sql in _schemaV2Statements) {
+          await db.execute(sql);
+        }
+        await db.execute(DatabaseSchema.createIndexPasajesPerfil);
+        await db.execute(DatabaseSchema.createIndexPasajesEtiqueta);
+        for (final sql in DatabaseSchema.migrationV2ToV3) {
+          await db.execute(sql);
+        }
+      },
+    );
+
+    await v3Db.insert('pasajes_guardados', {
+      'id': 1,
+      'remote_id': 'psg_v3_sal23',
+      'perfil_id': 1,
+      'titulo': 'Salmo 23 completo',
+      'referencia_inicio': 'Sal 23:1',
+      'referencia_fin': 'Sal 23:6',
+      'libro_id': 19,
+      'capitulo_inicio': 23,
+      'versiculo_inicio': 1,
+      'capitulo_fin': 23,
+      'versiculo_fin': 6,
+      'texto_snapshot': '1 JEHOVÁ es mi pastor...',
+      'etiqueta': 'Paz',
+      'color': '#2E7D32',
+      'fecha_guardado': '2026-12-06T10:00:00.000Z',
+      'updated_at': '2026-12-06T10:05:00.000Z',
+    });
+    await v3Db.insert('subrayados', {
+      'id': 1,
+      'remote_id': 'hl_RVR09_20_1_1',
+      'perfil_id': 1,
+      'versiculo_id': 2001001,
+      'color': '#A5D6A7',
+      'fecha_creacion': '2026-12-06T10:10:00.000Z',
+      'canonical_key': 'RVR09:20:1:1',
+      'edition_code': 'RVR09',
+      'schema_version': 2,
+      'libro_id': 20,
+      'capitulo': 1,
+      'versiculo': 1,
+    });
+    await v3Db.insert('notas', {
+      'id': 1,
+      'remote_id': 'note_v3_sal101_7',
+      'perfil_id': 1,
+      'versiculo_id': 2001007,
+      'contenido': 'Nota v3 canónica',
+      'fecha_creacion': '2026-12-06T10:15:00.000Z',
+      'fecha_modificacion': '2026-12-06T10:15:00.000Z',
+      'canonical_key': 'RVR09:19:101:7',
+      'edition_code': 'RVR09',
+      'schema_version': 2,
+      'libro_id': 19,
+      'capitulo': 101,
+      'versiculo': 7,
+    });
+    await v3Db.insert('sync_queue', {
+      'id': 'op_v3_1',
+      'entity_type': 'passage',
+      'entity_id': 'psg_v3_sal23',
+      'operation': 'upsert',
+      'payload': '{"remote_id":"psg_v3_sal23"}',
+      'retry_count': 0,
+      'created_at': '2026-12-06T10:05:00.000Z',
+      'updated_at': '2026-12-06T10:05:00.000Z',
+    });
+    await v3Db.close();
+
+    // Ejecutar migración real v3 -> v4
+    final v4Db = await DatabaseHelper.instance.openAtPath(v3Path);
+    expect(await v4Db.getVersion(), 4);
+
+    final passageCols = await _getColumns(v4Db, 'pasajes_guardados');
+    expect(passageCols, contains('verse_keys_json'));
+
+    final passages = await v4Db.query('pasajes_guardados', orderBy: 'id ASC');
+    expect(passages.length, 1);
+    expect(passages.first['remote_id'], 'psg_v3_sal23');
+    expect(passages.first['titulo'], 'Salmo 23 completo');
+    expect(passages.first['etiqueta'], 'Paz');
+    expect(passages.first['color'], '#2E7D32');
+    expect(passages.first['updated_at'], '2026-12-06T10:05:00.000Z');
+    expect(passages.first['verse_keys_json'], isNull);
+
+    final parsedHistorical = SavedPassage.fromMap(passages.first);
+    expect(parsedHistorical.isHistoricalContinuousRange, isTrue);
+    expect(parsedHistorical.verseKeys, isNull);
+
+    final indexes = await v4Db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='index' AND name IN "
+      "('idx_pasajes_perfil', 'idx_pasajes_etiqueta', 'idx_subrayados_canonical_key', 'idx_notas_canonical_key')",
+    );
+    expect(indexes.length, 4);
+
+    final highlights = await v4Db.query('subrayados');
+    final notes = await v4Db.query('notas');
+    final queue = await v4Db.query('sync_queue');
+    expect(highlights.length, 1);
+    expect(highlights.first['canonical_key'], 'RVR09:20:1:1');
+    expect(notes.length, 1);
+    expect(notes.first['canonical_key'], 'RVR09:19:101:7');
+    expect(queue.length, 1);
+    expect(queue.first['id'], 'op_v3_1');
+
+    await v4Db.close();
+
+    // Reapertura idempotente sin duplicaciones
+    final reopened = await DatabaseHelper.instance.openAtPath(v3Path);
+    expect(await reopened.getVersion(), 4);
+    expect((await reopened.query('pasajes_guardados')).length, 1);
+    expect((await reopened.query('subrayados')).length, 1);
     expect((await reopened.query('notas')).length, 1);
     expect((await reopened.query('sync_queue')).length, 1);
     await reopened.close();

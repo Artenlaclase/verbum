@@ -2,7 +2,7 @@
 class DatabaseSchema {
   DatabaseSchema._();
 
-  static const int version = 3;
+  static const int version = 4;
   static const String databaseName = 'verbum_local.db';
 
   // DDL de Tablas Bíblicas (RVR09)
@@ -105,7 +105,8 @@ class DatabaseSchema {
       color TEXT,
       fecha_guardado DATETIME,
       updated_at DATETIME,
-      deleted_at DATETIME
+      deleted_at DATETIME,
+      verse_keys_json TEXT
     );
   ''';
 
@@ -268,5 +269,12 @@ class DatabaseSchema {
     'ALTER TABLE notas ADD COLUMN versiculo INTEGER;',
     createIndexSubrayadosCanonicalKey,
     createIndexNotasCanonicalKey,
+  ];
+
+  /// Sentencias de migración incremental no destructiva v3 -> v4:
+  /// agrega la columna `verse_keys_json TEXT` en `pasajes_guardados` para admitir
+  /// selecciones discontinuas conservando los registros históricos con `NULL`.
+  static const List<String> migrationV3ToV4 = [
+    'ALTER TABLE pasajes_guardados ADD COLUMN verse_keys_json TEXT;',
   ];
 }

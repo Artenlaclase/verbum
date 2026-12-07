@@ -83,6 +83,18 @@ class DatabaseHelper {
         }
       }
     }
+    if (oldVersion < 4) {
+      // onUpgrade se ejecuta dentro de la transacción de openDatabase.
+      // No se captura ni oculta ningún error SQL para garantizar rollback atómico.
+      final cols = await db.rawQuery('PRAGMA table_info(pasajes_guardados)');
+      final hasVerseKeysJson =
+          cols.any((row) => row['name'] == 'verse_keys_json');
+      if (!hasVerseKeysJson) {
+        for (final sql in DatabaseSchema.migrationV3ToV4) {
+          await db.execute(sql);
+        }
+      }
+    }
   }
 
   Future<void> close() async {

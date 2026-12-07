@@ -341,17 +341,71 @@ class ProfileRepository {
     return all.where((p) => p.containsIdentity(target)).toList();
   }
 
+  void _validatePassageSelectionOrThrow(SavedPassage passage) {
+    if (passage.hasInvalidEmptySelection) {
+      throw ArgumentError(
+        'No se puede guardar un pasaje con una selección de versículos vacía.',
+      );
+    }
+    if (passage.verseKeys != null) {
+      final validated = SavedPassage.validateVerseKeys(
+        passage.verseKeys!,
+        expectedEditionCode: passage.editionCode,
+        expectedLibroId: passage.libroId,
+      );
+      if (_legacyResolver != null) {
+        for (final identity in validated) {
+          final res = _legacyResolver.resolve(
+            LegacyVerseRecord.fromResolved(identity),
+          );
+          if (res.status != VerseResolutionStatus.valid) {
+            throw ArgumentError(
+              'El versículo ${identity.canonicalKey} no existe en el corpus (${res.reason}).',
+            );
+          }
+        }
+      }
+    } else if (!passage.isSelectionValid()) {
+      throw ArgumentError(
+        'Selección de pasaje inválida (${passage.canonicalRangeKey}).',
+      );
+    }
+  }
+
+  Map<String, dynamic> _toSqlitePassageMap(SavedPassage passage) {
+    return {
+      ...passage.toMap(),
+      'verse_keys_json':
+          passage.verseKeys != null ? jsonEncode(passage.verseKeys) : null,
+    };
+  }
+
   Future<int> savePassage(SavedPassage passage) async {
     if (!_isAuthenticated) return -1;
 
+    // Validar antes de tocar cualquier almacenamiento para no corromper registros previos
+    _validatePassageSelectionOrThrow(passage);
+
     final existing = await getSavedPassages();
-    final isEdit = passage.remoteId != null &&
-        passage.remoteId!.isNotEmpty &&
-        existing.any((p) => p.remoteId == passage.remoteId);
+    SavedPassage? existingMatch;
+    if (passage.remoteId != null && passage.remoteId!.isNotEmpty) {
+      for (final p in existing) {
+        if (p.remoteId == passage.remoteId) {
+          existingMatch = p;
+          break;
+        }
+      }
+    }
+    final isEdit = existingMatch != null;
 
     // Validación de límite en repositorio (solo para pasajes nuevos, nunca al editar uno existente)
     if (!isEdit) {
-      final entitlement = await EntitlementService.instance.getCurrentEntitlement();
+      UserEntitlement entitlement = UserEntitlement.caminoAbierto();
+      try {
+        entitlement = await EntitlementService.instance.getCurrentEntitlement();
+      } catch (_) {
+        entitlement = UserEntitlement.caminoAbierto();
+      }
       if (!entitlement.isCustodio &&
           existing.length >= VerbumPlanLimits.maxFreePassages) {
         throw const PlanLimitExceededException(
@@ -365,7 +419,7 @@ class ProfileRepository {
     final remoteId = (passage.remoteId != null && passage.remoteId!.isNotEmpty)
         ? passage.remoteId!
         : IdGenerator.uuidV4();
-    int id = passage.id ?? now.millisecondsSinceEpoch;
+    int id = passage.id ?? existingMatch?.id ?? now.millisecondsSinceEpoch;
 
     var enriched = passage.copyWith(
       id: id,
@@ -376,9 +430,21 @@ class ProfileRepository {
     final db = await _getDatabase();
     if (db != null) {
       try {
+        // Evitar duplicados en SQLite resolviendo el id existente por remote_id
+        final existingRows = await db.query(
+          'pasajes_guardados',
+          columns: ['id'],
+          where: 'remote_id = ?',
+          whereArgs: [remoteId],
+          limit: 1,
+        );
+        if (existingRows.isNotEmpty) {
+          id = existingRows.first['id'] as int;
+          enriched = enriched.copyWith(id: id);
+        }
         id = await db.insert(
           'pasajes_guardados',
-          enriched.toMap(),
+          _toSqlitePassageMap(enriched),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         enriched = enriched.copyWith(id: id);
@@ -396,7 +462,11 @@ class ProfileRepository {
     listJson.removeWhere((str) {
       try {
         final m = jsonDecode(str) as Map<String, dynamic>;
-        return m['remote_id'] == remoteId || m['id'] == id;
+        final entryRemote = (m['remote_id'] as String?)?.trim();
+        if (entryRemote != null && entryRemote.isNotEmpty) {
+          return entryRemote == remoteId;
+        }
+        return m['id'] == id;
       } catch (_) {
         return false;
       }
@@ -404,13 +474,33 @@ class ProfileRepository {
     listJson.insert(0, jsonEncode(enriched.toExtendedMap()));
     await prefs.setStringList(scopedKey, listJson);
 
-    unawaited(_firestore.savePassage(enriched));
+    unawaited(
+      _firestore.savePassage(enriched).catchError((Object e) {
+        debugPrint('ProfileRepository savePassage Firestore warning: $e');
+        return '';
+      }),
+    );
     return id;
   }
 
-  /// Edita un pasaje guardado existente conservando su `remoteId`, rango de versículos y clave canónica.
+  /// Edita un pasaje guardado existente conservando su `remoteId`, `UID`, rango/selección
+  /// de versículos y metadatos. Rechaza selecciones vacías o inválidas sin mutar el original.
   Future<int> updateSavedPassage(SavedPassage updated) async {
-    return savePassage(updated);
+    if (!_isAuthenticated) return -1;
+    _validatePassageSelectionOrThrow(updated);
+
+    var resolved = updated;
+    if ((resolved.remoteId == null || resolved.remoteId!.isEmpty) &&
+        resolved.id != null) {
+      final existing = await getSavedPassages();
+      for (final p in existing) {
+        if (p.id == resolved.id && p.remoteId != null && p.remoteId!.isNotEmpty) {
+          resolved = resolved.copyWith(remoteId: p.remoteId);
+          break;
+        }
+      }
+    }
+    return savePassage(resolved);
   }
 
   Future<void> deleteSavedPassage(int id, {String? remoteId}) async {
