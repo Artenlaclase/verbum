@@ -8,7 +8,6 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/entitlement_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
-import '../../../core/services/sync_queue_service.dart';
 import '../../../core/utils/id_generator.dart';
 import '../../../core/utils/legacy_verse_id_resolver.dart';
 import '../../../core/utils/verse_identity.dart';
@@ -36,6 +35,7 @@ class ProfileRepository {
   final LegacyVerseIdResolver? _legacyResolver;
   final bool? _isAuthenticatedOverride;
   final String? _uidOverride;
+  final FirestoreSyncService? _firestoreOverride;
 
   ProfileRepository({
     DatabaseHelper? dbHelper,
@@ -43,29 +43,34 @@ class ProfileRepository {
     LegacyVerseIdResolver? legacyResolver,
     bool? isAuthenticatedOverride,
     String? uidOverride,
+    FirestoreSyncService? firestoreSyncService,
   })  : _dbHelper = dbHelper ?? DatabaseHelper.instance,
         _databaseOverride = databaseOverride,
         _legacyResolver = legacyResolver,
         _isAuthenticatedOverride = isAuthenticatedOverride,
-        _uidOverride = uidOverride;
+        _uidOverride = uidOverride,
+        _firestoreOverride = firestoreSyncService;
 
   bool get _isAuthenticated =>
       _isAuthenticatedOverride ?? AuthService.instance.isSignedIn;
   String? get _currentUid => _uidOverride ?? AuthService.instance.uid;
-  FirestoreSyncService get _firestore => FirestoreSyncService.instance;
+  FirestoreSyncService get _firestore =>
+      _firestoreOverride ?? FirestoreSyncService.instance;
 
   static String highlightsPrefsKeyForUid(String uid) => 'verbum_highlights_$uid';
   static String notesPrefsKeyForUid(String uid) => 'verbum_notes_$uid';
   static String passagesPrefsKeyForUid(String uid) => 'verbum_saved_passages_$uid';
   static String deletedPassagesPrefsKeyForUid(String uid) =>
-      'verbum_deleted_passages_$uid';
+      FirestoreSyncService.deletedPassagesPrefsKeyForUid(uid);
 
   Future<Database?> _getDatabase() async =>
       _databaseOverride ?? await _dbHelper.database;
 
   // ==================== LIMPIEZA AL CERRAR SESIÓN (VOLVER A CERO) ====================
 
-  /// Limpia todos los datos locales para que la aplicación vuelva a cero al cerrar sesión.
+  /// Limpia la caché local visible de sesión para que la interfaz vuelva a cero
+  /// al cerrar sesión, conservando intactos los tombstones locales y la cola de
+  /// operaciones pendientes (ambos estrictamente aislados por UID).
   Future<void> clearLocalUserData() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -80,11 +85,11 @@ class ProfileRepository {
         await prefs.remove(highlightsPrefsKeyForUid(uid));
         await prefs.remove(notesPrefsKeyForUid(uid));
         await prefs.remove(passagesPrefsKeyForUid(uid));
+        // Consolidar tombstones históricos en la clave unificada sin eliminarlos
+        await FirestoreSyncService.getDeletedPassageIdsForUid(uid);
       }
-      await SyncQueueService.instance.clear(uid: AuthService.instance.uid);
-      await _firestore.clearTombstones();
 
-      final db = await _dbHelper.database;
+      final db = await _getDatabase();
       if (db != null) {
         await db.delete('perfil');
         await db.delete('marcador_lectura');
@@ -275,7 +280,7 @@ class ProfileRepository {
     final prefs = await SharedPreferences.getInstance();
     final uid = _currentUid;
     final deletedIds = (uid != null && uid.isNotEmpty)
-        ? (prefs.getStringList(deletedPassagesPrefsKeyForUid(uid)) ?? const <String>[]).toSet()
+        ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
         : const <String>{};
 
     // 2. SQLite (cuando hay base local disponible)
@@ -573,14 +578,13 @@ class ProfileRepository {
       await prefs.setStringList(key, listJson);
     }
 
-    // Registrar tombstone local por UID y soft-delete remoto por remoteId
+    // Registrar tombstone local unificado por UID y soft-delete remoto por remoteId
     if (resolvedRemoteId != null) {
       if (uid != null && uid.isNotEmpty) {
-        final tombstoneKey = deletedPassagesPrefsKeyForUid(uid);
-        final deletedSet =
-            (prefs.getStringList(tombstoneKey) ?? const <String>[]).toSet();
-        deletedSet.add(resolvedRemoteId!);
-        await prefs.setStringList(tombstoneKey, deletedSet.toList());
+        await FirestoreSyncService.markPassageDeletedLocallyForUid(
+          uid,
+          resolvedRemoteId!,
+        );
       }
       try {
         await _firestore.deletePassage(resolvedRemoteId!);

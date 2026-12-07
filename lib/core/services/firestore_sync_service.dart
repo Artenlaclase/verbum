@@ -77,10 +77,20 @@ class FirestoreSyncService {
 
   static const Duration _timeout = Duration(seconds: 10);
   static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
+  static const String _legacyDeletedPassagesPrefix = 'verbum_deleted_passages_';
+
+  /// Clave canónica unificada de tombstones locales de pasajes por UID.
+  static String deletedPassagesPrefsKeyForUid(String uid) =>
+      '$_deletedPassagesPrefix$uid';
+
+  /// Clave histórica previa a la unificación de R2 (migrada por unión).
+  static String legacyDeletedPassagesPrefsKeyForUid(String uid) =>
+      '$_legacyDeletedPassagesPrefix$uid';
 
   String? get _uid => _uidOverride != null ? _uidOverride() : AuthService.instance.uid;
   bool get _hasUser => _uid != null && _uid!.trim().isNotEmpty;
-  String get _deletedPassagesKey => '$_deletedPassagesPrefix${_uid ?? 'anonymous'}';
+  String get _effectiveTombstoneUid =>
+      (_uid != null && _uid!.trim().isNotEmpty) ? _uid!.trim() : 'anonymous';
 
   DocumentReference<Map<String, dynamic>> _userDoc() =>
       _db.collection('users').doc(_uid!);
@@ -136,27 +146,81 @@ class FirestoreSyncService {
   Map<String, dynamic> _sanitizeProfilePreferences(Map<String, dynamic> prefs) =>
       EntitlementService.sanitizePreferences(prefs);
 
-  Future<Set<String>> _getDeletedPassageIds() async {
+  /// Lee y unifica de forma idempotente los tombstones de pasajes para [uid].
+  ///
+  /// Si existe la clave histórica (`verbum_deleted_passages_<uid>`), combina sus
+  /// identificadores mediante unión con la clave canónica (`verbum_deleted_passages_v2_<uid>`),
+  /// persiste el resultado unificado y elimina la clave histórica sin perder datos.
+  static Future<Set<String>> getDeletedPassageIdsForUid(String uid) async {
+    final normalizedUid = uid.trim();
+    if (normalizedUid.isEmpty) return {};
     try {
       final prefs = await SharedPreferences.getInstance();
-      return (prefs.getStringList(_deletedPassagesKey) ?? []).toSet();
+      final canonicalKey = deletedPassagesPrefsKeyForUid(normalizedUid);
+      final legacyKey = legacyDeletedPassagesPrefsKeyForUid(normalizedUid);
+
+      final canonicalRaw = prefs.getStringList(canonicalKey);
+      final legacyRaw = prefs.getStringList(legacyKey);
+
+      final merged = <String>{
+        if (canonicalRaw != null)
+          ...canonicalRaw.map((id) => id.trim()).where((id) => id.isNotEmpty),
+        if (legacyRaw != null)
+          ...legacyRaw.map((id) => id.trim()).where((id) => id.isNotEmpty),
+      };
+
+      if (legacyRaw != null) {
+        if (merged.isNotEmpty || canonicalRaw != null) {
+          final sorted = merged.toList()..sort();
+          await prefs.setStringList(canonicalKey, sorted);
+        }
+        await prefs.remove(legacyKey);
+      }
+
+      return merged;
     } catch (_) {
       return {};
     }
   }
 
-  Future<void> markPassageDeletedLocally(String docId) async {
-    if (docId.isEmpty) return;
+  /// Registra un tombstone de pasaje en la clave canónica unificada de [uid],
+  /// preservando cualquier identificador histórico mediante migración por unión.
+  static Future<void> markPassageDeletedLocallyForUid(
+    String uid,
+    String docId,
+  ) async {
+    final normalizedUid = uid.trim();
+    final normalizedDocId = docId.trim();
+    if (normalizedUid.isEmpty || normalizedDocId.isEmpty) return;
+
     final prefs = await SharedPreferences.getInstance();
-    final set = (prefs.getStringList(_deletedPassagesKey) ?? []).toSet();
-    set.add(docId);
-    await prefs.setStringList(_deletedPassagesKey, set.toList());
+    final merged = await getDeletedPassageIdsForUid(normalizedUid);
+    merged.add(normalizedDocId);
+    final sorted = merged.toList()..sort();
+    await prefs.setStringList(
+      deletedPassagesPrefsKeyForUid(normalizedUid),
+      sorted,
+    );
   }
 
-  Future<void> clearTombstones() async {
+  /// Elimina los tombstones locales (canónicos e históricos) de [uid].
+  /// Reservado para limpieza explícita en pruebas; no debe invocarse al cerrar sesión.
+  static Future<void> clearTombstonesForUid(String uid) async {
+    final normalizedUid = uid.trim();
+    if (normalizedUid.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_deletedPassagesKey);
+    await prefs.remove(deletedPassagesPrefsKeyForUid(normalizedUid));
+    await prefs.remove(legacyDeletedPassagesPrefsKeyForUid(normalizedUid));
   }
+
+  Future<Set<String>> _getDeletedPassageIds() =>
+      getDeletedPassageIdsForUid(_effectiveTombstoneUid);
+
+  Future<void> markPassageDeletedLocally(String docId) =>
+      markPassageDeletedLocallyForUid(_effectiveTombstoneUid, docId);
+
+  Future<void> clearTombstones() =>
+      clearTombstonesForUid(_effectiveTombstoneUid);
 
   // ==================== COLA OFFLINE / REINTENTOS ====================
 
