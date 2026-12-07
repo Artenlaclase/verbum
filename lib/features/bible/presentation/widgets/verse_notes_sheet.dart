@@ -1,0 +1,358 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/providers/app_providers.dart';
+import '../../../../core/theme/app_theme.dart';
+import '../../../../core/theme/liturgical_colors.dart';
+import '../../../profile/models/user_annotation.dart';
+import '../../models/bible_verse.dart';
+
+/// Hoja modal compartida entre ChapterReaderScreen y ContinuousReaderScreen
+/// para consultar, crear, editar y eliminar notas personales de un versículo
+/// mediante `notesForVerseProvider(verse.identity)` y `remoteId` estable.
+class VerseNotesSheet extends ConsumerWidget {
+  final BibleVerse verse;
+  final String referenceLabel;
+
+  const VerseNotesSheet({
+    super.key,
+    required this.verse,
+    required this.referenceLabel,
+  });
+
+  static Future<void> show(
+    BuildContext context, {
+    required BibleVerse verse,
+    String? referenceLabel,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => VerseNotesSheet(
+        verse: verse,
+        referenceLabel: referenceLabel ?? verse.referencia,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final identity = verse.identity;
+    final notesAsync = ref.watch(notesForVerseProvider(identity));
+    final theme = Theme.of(context);
+    final maxHeight = MediaQuery.of(context).size.height * 0.72;
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.sticky_note_2_outlined, color: LiturgicalColors.verde),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Mis notas en $referenceLabel',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          verse.editionCode,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _showNoteEditorDialog(context, ref),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Nueva'),
+                  ),
+                ],
+              ),
+              const Divider(height: 16),
+              Flexible(
+                child: notesAsync.when(
+                  loading: () => const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 32),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+                  error: (err, _) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 36),
+                        const SizedBox(height: 8),
+                        Text(
+                          'No se pudieron cargar tus notas.',
+                          style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '$err',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: () => ref.invalidate(notesForVerseProvider(identity)),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Reintentar'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  data: (notes) {
+                    if (notes.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.note_alt_outlined,
+                                size: 42,
+                                color: Colors.grey.withValues(alpha: 0.55),
+                              ),
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Aún no tienes notas en este versículo.',
+                                style: TextStyle(color: Colors.grey, fontSize: 14),
+                              ),
+                              const SizedBox(height: 12),
+                              ElevatedButton.icon(
+                                onPressed: () => _showNoteEditorDialog(context, ref),
+                                icon: const Icon(Icons.edit_note_rounded, size: 18),
+                                label: const Text('Añadir nota'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    return ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: notes.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (ctx, index) {
+                        final note = notes[index];
+                        final canMutate = note.remoteId != null &&
+                            note.remoteId!.trim().isNotEmpty &&
+                            note.canonicalKey != null;
+
+                        return Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: theme.brightness == Brightness.dark
+                                ? const Color(0xFF23262B)
+                                : const Color(0xFFF6F2E9),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppTheme.primaryGold.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                note.contenido,
+                                style: const TextStyle(fontSize: 14, height: 1.45),
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    _formatDate(note.fechaModificacion),
+                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                  ),
+                                  if (canMutate)
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          icon: const Icon(Icons.edit_outlined, size: 18),
+                                          tooltip: 'Editar nota',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _showNoteEditorDialog(
+                                            context,
+                                            ref,
+                                            existingNote: note,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.delete_outline_rounded,
+                                            size: 18,
+                                            color: Colors.redAccent,
+                                          ),
+                                          tooltip: 'Eliminar nota',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => _confirmDeleteNote(
+                                            context,
+                                            ref,
+                                            note,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showNoteEditorDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    UserNote? existingNote,
+  }) async {
+    final isEdit = existingNote != null;
+    final controller = TextEditingController(text: existingNote?.contenido ?? '');
+
+    await showDialog<void>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(isEdit ? 'Editar nota en $referenceLabel' : 'Nota en $referenceLabel'),
+        content: TextField(
+          controller: controller,
+          maxLines: 4,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Escribe tu reflexión o apunte personal...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final text = controller.text.trim();
+              if (text.isEmpty) return;
+              final profileRepo = ref.read(profileRepositoryProvider);
+              final identity = verse.identity;
+              try {
+                if (isEdit && existingNote.remoteId != null) {
+                  await profileRepo.updateNote(
+                    remoteId: existingNote.remoteId!,
+                    identity: identity,
+                    contenido: text,
+                  );
+                } else {
+                  await profileRepo.addNote(
+                    verse.id,
+                    text,
+                    identity: identity,
+                  );
+                }
+                ref.invalidate(notesForVerseProvider(identity));
+                ref.invalidate(readingStatsProvider);
+                if (dCtx.mounted) Navigator.pop(dCtx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(isEdit ? 'Nota actualizada' : 'Nota guardada'),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.toString())),
+                  );
+                }
+              }
+            },
+            child: Text(isEdit ? 'Guardar cambios' : 'Guardar Nota'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteNote(
+    BuildContext context,
+    WidgetRef ref,
+    UserNote note,
+  ) async {
+    final remoteId = note.remoteId;
+    if (remoteId == null || remoteId.trim().isEmpty) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Eliminar nota'),
+        content: const Text('¿Deseas eliminar esta nota personal de forma permanente?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dCtx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final profileRepo = ref.read(profileRepositoryProvider);
+    final identity = verse.identity;
+    await profileRepo.deleteNote(remoteId: remoteId, identity: identity);
+    ref.invalidate(notesForVerseProvider(identity));
+    ref.invalidate(readingStatsProvider);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nota eliminada')),
+      );
+    }
+  }
+
+  static String _formatDate(DateTime dt) {
+    final local = dt.toLocal();
+    final d = local.day.toString().padLeft(2, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final h = local.hour.toString().padLeft(2, '0');
+    final min = local.minute.toString().padLeft(2, '0');
+    return '$d/$m/${local.year} $h:$min';
+  }
+}

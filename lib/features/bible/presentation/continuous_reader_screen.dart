@@ -14,6 +14,7 @@ import '../../profile/models/bookmark.dart';
 import '../../profile/models/saved_passage.dart';
 import '../models/bible_book.dart';
 import '../models/bible_verse.dart';
+import 'widgets/verse_notes_sheet.dart';
 
 class ContinuousReaderScreen extends ConsumerStatefulWidget {
   final int initialBookId;
@@ -449,6 +450,19 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                     Navigator.pop(ctx);
                     if (!_requireAuthForStudy('añadir notas personales')) return;
                     _showAddNoteDialog(verse, fullRef);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.sticky_note_2_outlined, color: LiturgicalColors.verde),
+                  title: const Text('Ver mis notas'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (!_requireAuthForStudy('ver tus notas personales')) return;
+                    VerseNotesSheet.show(
+                      context,
+                      verse: verse,
+                      referenceLabel: fullRef,
+                    );
                   },
                 ),
                 ListTile(
