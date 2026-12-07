@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../features/bible/data/bible_repository.dart';
+import '../../features/bible/data/search_history_repository.dart';
 import '../../features/bible/models/bible_book.dart';
 import '../../features/liturgical_calendar/data/liturgical_calculator.dart';
 import '../../features/liturgical_calendar/models/liturgical_day.dart';
@@ -176,4 +177,48 @@ final dailyThematicSuggestionsProvider =
   final repo = ref.watch(thematicSuggestionsRepositoryProvider);
   return repo.getDailySuggestions();
 });
+
+// Historial persistente de búsquedas bíblicas (aislado por UID o sesión anónima)
+final searchHistoryRepositoryProvider = Provider<SearchHistoryRepository>((ref) {
+  return SearchHistoryRepository();
+});
+
+final searchHistoryScopeUidProvider = Provider<String?>((ref) {
+  return ref.watch(authStateProvider).asData?.value?.uid;
+});
+
+class SearchHistoryNotifier extends AsyncNotifier<List<String>> {
+  @override
+  Future<List<String>> build() async {
+    final uid = ref.watch(searchHistoryScopeUidProvider);
+    final repo = ref.watch(searchHistoryRepositoryProvider);
+    return repo.getHistory(uid: uid);
+  }
+
+  Future<void> recordSearch(String query) async {
+    final uid = ref.read(searchHistoryScopeUidProvider);
+    final repo = ref.read(searchHistoryRepositoryProvider);
+    final updated = await repo.addQuery(query, uid: uid);
+    state = AsyncData(updated);
+  }
+
+  Future<void> removeSearch(String query) async {
+    final uid = ref.read(searchHistoryScopeUidProvider);
+    final repo = ref.read(searchHistoryRepositoryProvider);
+    final updated = await repo.removeQuery(query, uid: uid);
+    state = AsyncData(updated);
+  }
+
+  Future<void> clearAll() async {
+    final uid = ref.read(searchHistoryScopeUidProvider);
+    final repo = ref.read(searchHistoryRepositoryProvider);
+    await repo.clearHistory(uid: uid);
+    state = const AsyncData(<String>[]);
+  }
+}
+
+final searchHistoryProvider =
+    AsyncNotifierProvider<SearchHistoryNotifier, List<String>>(
+  SearchHistoryNotifier.new,
+);
 

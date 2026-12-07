@@ -41,6 +41,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
   Future<void> _performSearch(String query) async {
     final clean = query.trim();
     if (clean.isEmpty) {
@@ -57,6 +63,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       _lastQuery = clean;
     });
 
+    // Registrar en el historial persistente (aislado por UID o sesión anónima)
+    await ref.read(searchHistoryProvider.notifier).recordSearch(clean);
+
     final repo = ref.read(bibleRepositoryProvider);
     final list = await repo.searchVerses(clean);
 
@@ -66,6 +75,127 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         _isSearching = false;
       });
     }
+  }
+
+  void _repeatSearch(String term) {
+    _controller.text = term;
+    _controller.selection = TextSelection.fromPosition(
+      TextPosition(offset: term.length),
+    );
+    _performSearch(term);
+  }
+
+  Future<void> _confirmClearHistory() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Limpiar historial de búsquedas'),
+        content: const Text(
+          '¿Deseas eliminar todas tus búsquedas recientes? Esta acción no afecta tus notas ni pasajes guardados.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Limpiar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await ref.read(searchHistoryProvider.notifier).clearAll();
+    }
+  }
+
+  Widget _buildEmptyOrRecentSection(bool isDark) {
+    final historyAsync = ref.watch(searchHistoryProvider);
+    final recent = historyAsync.asData?.value ?? const <String>[];
+
+    if (recent.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search_rounded, size: 64, color: Colors.grey.withValues(alpha: 0.4)),
+            const SizedBox(height: 12),
+            const Text(
+              'Escribe una palabra o cita bíblica',
+              style: TextStyle(color: Colors.grey, fontSize: 15),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Ejemplos: "Jn 3:16", "Salmo 23", "amor", "oración"',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.history_rounded, size: 18, color: AppTheme.primaryGold),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Búsquedas recientes',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? Colors.white70 : Colors.black87,
+                    ),
+                  ),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: _confirmClearHistory,
+                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                label: const Text('Limpiar'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            itemCount: recent.length,
+            separatorBuilder: (_, _) => const Divider(height: 1, indent: 48),
+            itemBuilder: (context, index) {
+              final term = recent[index];
+              return ListTile(
+                dense: true,
+                leading: const Icon(Icons.history_rounded, size: 20, color: Colors.grey),
+                title: Text(
+                  term,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+                onTap: () => _repeatSearch(term),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18, color: Colors.grey),
+                  tooltip: 'Eliminar búsqueda',
+                  onPressed: () {
+                    ref.read(searchHistoryProvider.notifier).removeSearch(term);
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -86,6 +216,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               controller: _controller,
               textInputAction: TextInputAction.search,
               autofocus: widget.initialQuery == null,
+              onChanged: (_) => setState(() {}),
               onSubmitted: _performSearch,
               decoration: InputDecoration(
                 hintText: 'Cita (ej. Jn 3:16) o palabra (ej. paz)...',
@@ -117,7 +248,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: _quickSearches.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final term = _quickSearches[index];
                 return ActionChip(
@@ -139,24 +270,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             child: _isSearching
                 ? const Center(child: CircularProgressIndicator())
                 : _lastQuery.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.search_rounded, size: 64, color: Colors.grey.withValues(alpha: 0.4)),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Escribe una palabra o cita bíblica',
-                              style: TextStyle(color: Colors.grey, fontSize: 15),
-                            ),
-                            const SizedBox(height: 4),
-                            const Text(
-                              'Ejemplos: "Jn 3:16", "Salmo 23", "amor", "oración"',
-                              style: TextStyle(color: Colors.grey, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      )
+                    ? _buildEmptyOrRecentSection(isDark)
                     : _results.isEmpty
                         ? Center(
                             child: Column(
@@ -209,7 +323,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                 child: ListView.separated(
                                   padding: const EdgeInsets.all(16),
                                   itemCount: _results.length,
-                                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                                  separatorBuilder: (_, _) => const SizedBox(height: 10),
                                   itemBuilder: (context, index) {
                               final v = _results[index];
                               return Card(
