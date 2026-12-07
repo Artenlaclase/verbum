@@ -855,7 +855,12 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
               onPressed: () async {
                 if (noteController.text.trim().isNotEmpty) {
                   final profileRepo = ref.read(profileRepositoryProvider);
-                  await profileRepo.addNote(verse.id, noteController.text.trim());
+                  await profileRepo.addNote(
+                    verse.id,
+                    noteController.text.trim(),
+                    identity: verse.identity,
+                  );
+                  ref.invalidate(notesForVerseProvider(verse.identity));
                   ref.invalidate(readingStatsProvider);
                 }
                 if (ctx.mounted) Navigator.pop(ctx);

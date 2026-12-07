@@ -1314,19 +1314,23 @@ class ProfileRepository {
     return filtered;
   }
 
-  Future<void> addNote(
+  Future<String> addNote(
     int versiculoId,
     String contenido, {
     VerseIdentity? identity,
+    String? remoteIdOverride,
   }) async {
-    if (!_isAuthenticated) return;
+    if (!_isAuthenticated) return '';
     await _enforceAnnotationLimit();
 
     final now = DateTime.now();
     final nowIso = now.toIso8601String();
-    final remoteId = IdGenerator.uuidV4();
+    final remoteId = (remoteIdOverride != null && remoteIdOverride.trim().isNotEmpty)
+        ? remoteIdOverride.trim()
+        : IdGenerator.uuidV4();
     final noteModel = identity != null
         ? UserNote.withIdentity(
+            remoteId: remoteId,
             perfilId: 1,
             identity: identity,
             versiculoId: versiculoId,
@@ -1335,6 +1339,7 @@ class ProfileRepository {
             fechaModificacion: now,
           )
         : UserNote(
+            remoteId: remoteId,
             perfilId: 1,
             versiculoId: versiculoId,
             contenido: contenido,
@@ -1374,10 +1379,204 @@ class ProfileRepository {
       debugPrint(
         'ProfileRepository addNote: omitiendo envío remoto de ID legado ambiguo ($versiculoId).',
       );
-      return;
+      return remoteId;
     }
 
-    unawaited(_firestore.addNote(noteMap));
+    if (identity != null) {
+      unawaited(
+        _firestore.addNote(
+          noteModel.toExtendedMap(),
+          identity: identity,
+        ),
+      );
+    } else {
+      unawaited(_firestore.addNote(noteMap));
+    }
+    return remoteId;
+  }
+
+  /// Consulta todas las notas activas de un versículo específico utilizando `canonicalKey`.
+  Future<List<UserNote>> getNotesForVerse(VerseIdentity identity) async {
+    if (!_isAuthenticated) return [];
+
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        final sqliteNotes =
+            await getNotesByCanonicalKeySqlite(identity.canonicalKey);
+        if (sqliteNotes.isNotEmpty) return sqliteNotes;
+      } catch (e) {
+        debugPrint('ProfileRepository getNotesForVerse SQLite warning: $e');
+      }
+    }
+
+    try {
+      final cloudNotes =
+          await _firestore.getNotesByCanonicalKey(identity.canonicalKey);
+      if (cloudNotes.isNotEmpty) return cloudNotes;
+    } catch (e) {
+      debugPrint('ProfileRepository getNotesForVerse cloud warning: $e');
+    }
+
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      return getNotesByCanonicalKeyWeb(
+        identity.canonicalKey,
+        uid: uid,
+        includeLegacyGlobalFallback: true,
+      );
+    }
+    return [];
+  }
+
+  /// Edita una nota en SQLite por su `remote_id` estable sin alterar su identidad canónica
+  /// ni tocar registros históricos ambiguos (`canonical_key IS NULL`).
+  Future<void> updateNoteSqlite({
+    required String remoteId,
+    required String contenido,
+    int perfilId = 1,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    await db.update(
+      'notas',
+      {
+        'contenido': contenido,
+        'fecha_modificacion': DateTime.now().toIso8601String(),
+      },
+      where:
+          'perfil_id = ? AND remote_id = ? AND canonical_key IS NOT NULL AND deleted_at IS NULL',
+      whereArgs: [perfilId, remoteId],
+    );
+  }
+
+  /// Edita una nota en SharedPreferences (Web) por su `remote_id` estable sin alterar su identidad
+  /// ni duplicar entradas.
+  Future<void> updateNoteWeb({
+    required String remoteId,
+    required String contenido,
+    required String uid,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = notesPrefsKeyForUid(cleanUid);
+    final existingList = List<String>.from(prefs.getStringList(key) ?? const []);
+    bool changed = false;
+
+    for (int i = 0; i < existingList.length; i++) {
+      try {
+        final m = jsonDecode(existingList[i]) as Map<String, dynamic>;
+        if (m['remote_id'] == remoteId && m['canonical_key'] != null) {
+          m['contenido'] = contenido;
+          m['fecha_modificacion'] = DateTime.now().toIso8601String();
+          existingList[i] = jsonEncode(m);
+          changed = true;
+          break;
+        }
+      } catch (_) {}
+    }
+
+    if (changed) {
+      await prefs.setStringList(key, existingList);
+    }
+  }
+
+  /// Edita una nota personal conservando exactamente su `remote_id` y su identidad canónica.
+  Future<void> updateNote({
+    required String remoteId,
+    required VerseIdentity identity,
+    required String contenido,
+  }) async {
+    if (!_isAuthenticated) return;
+
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        await updateNoteSqlite(remoteId: remoteId, contenido: contenido, perfilId: 1);
+      } catch (e) {
+        debugPrint('ProfileRepository updateNote SQLite warning: $e');
+      }
+    }
+
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      await updateNoteWeb(remoteId: remoteId, contenido: contenido, uid: uid);
+    }
+
+    await _firestore.updateNote(
+      remoteId: remoteId,
+      identity: identity,
+      contenido: contenido,
+    );
+  }
+
+  /// Elimina una nota en SQLite por su `remote_id` estable sin tocar otras notas
+  /// ni registros históricos ambiguos (`canonical_key IS NULL`).
+  Future<void> deleteNoteSqlite({
+    required String remoteId,
+    int perfilId = 1,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    await db.delete(
+      'notas',
+      where: 'perfil_id = ? AND remote_id = ? AND canonical_key IS NOT NULL',
+      whereArgs: [perfilId, remoteId],
+    );
+  }
+
+  /// Elimina una nota en SharedPreferences (Web) por su `remote_id` estable sin tocar otras notas
+  /// ni registros históricos ambiguos.
+  Future<void> deleteNoteWeb({
+    required String remoteId,
+    required String uid,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = notesPrefsKeyForUid(cleanUid);
+    final existingList = List<String>.from(prefs.getStringList(key) ?? const []);
+    final beforeLen = existingList.length;
+
+    existingList.removeWhere((raw) {
+      try {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        return m['remote_id'] == remoteId && m['canonical_key'] != null;
+      } catch (_) {
+        return false;
+      }
+    });
+
+    if (existingList.length != beforeLen) {
+      await prefs.setStringList(key, existingList);
+    }
+  }
+
+  /// Elimina una nota personal por su `remote_id` estable en SQLite, Web y Firestore.
+  Future<void> deleteNote({
+    required String remoteId,
+    required VerseIdentity identity,
+  }) async {
+    if (!_isAuthenticated) return;
+
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        await deleteNoteSqlite(remoteId: remoteId, perfilId: 1);
+      } catch (e) {
+        debugPrint('ProfileRepository deleteNote SQLite warning: $e');
+      }
+    }
+
+    final uid = _currentUid;
+    if (uid != null && uid.isNotEmpty) {
+      await deleteNoteWeb(remoteId: remoteId, uid: uid);
+    }
+
+    await _firestore.deleteNote(remoteId: remoteId, identity: identity);
   }
 
   Future<List<UserNote>> getAllNotes() async {

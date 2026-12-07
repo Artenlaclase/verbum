@@ -8,6 +8,7 @@ import '../../features/liturgical_calendar/models/liturgical_day.dart';
 import '../../features/profile/data/profile_repository.dart';
 import '../../features/profile/models/bookmark.dart';
 import '../../features/profile/models/saved_passage.dart';
+import '../../features/profile/models/user_annotation.dart';
 import '../../features/profile/models/user_profile.dart';
 import '../../features/thematic_suggestions/data/thematic_suggestions_repository.dart';
 import '../../features/thematic_suggestions/models/thematic_suggestion.dart';
@@ -79,6 +80,14 @@ final bookmarkProvider = FutureProvider<Bookmark?>((ref) async {
   ref.watch(authStateProvider);
   final repo = ref.watch(profileRepositoryProvider);
   return repo.getBookmark();
+});
+
+// Notas personales de un versículo específico consultadas por identidad canónica
+final notesForVerseProvider =
+    FutureProvider.family<List<UserNote>, VerseIdentity>((ref, identity) async {
+  ref.watch(authStateProvider);
+  final repo = ref.watch(profileRepositoryProvider);
+  return repo.getNotesForVerse(identity);
 });
 
 // Notifier para filtro de etiquetas de pasajes

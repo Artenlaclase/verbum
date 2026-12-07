@@ -213,7 +213,11 @@ class FirestoreSyncService {
           }
           break;
         case 'note':
-          await _writeCollectionDoc('notes', op.entityId, op.payload);
+          if (op.operation == 'delete') {
+            await _deleteCollectionDoc('notes', op.entityId);
+          } else {
+            await _writeCollectionDoc('notes', op.entityId, op.payload);
+          }
           break;
       }
     }, uid: _uid);
@@ -861,6 +865,84 @@ class FirestoreSyncService {
         errorMessage: e.toString(),
       );
       return docId;
+    }
+  }
+
+  /// Edita el contenido de una nota existente en `users/{uid}/notes/{remoteId}`
+  /// preservando exactamente el mismo `remote_id` y la misma identidad canónica.
+  Future<bool> updateNote({
+    required String remoteId,
+    required VerseIdentity identity,
+    required String contenido,
+    DateTime? fechaCreacion,
+  }) async {
+    if (!_hasUser) return false;
+    final cleanId = remoteId.trim();
+    if (cleanId.isEmpty) return false;
+
+    final nowIso = DateTime.now().toIso8601String();
+    final payload = <String, dynamic>{
+      'uid': _uid,
+      'remote_id': cleanId,
+      'versiculo_id': identity.legacyNumericId,
+      'canonical_key': identity.canonicalKey,
+      'edition_code': identity.editionCode,
+      'schema_version': identity.schemaVersion,
+      'libro_id': identity.libroId,
+      'capitulo': identity.capitulo,
+      'versiculo': identity.versiculo,
+      'contenido': contenido,
+      if (fechaCreacion != null)
+        'fecha_creacion': fechaCreacion.toIso8601String(),
+      'fecha_modificacion': nowIso,
+    };
+
+    try {
+      await _writeCollectionDoc('notes', cleanId, payload);
+      return true;
+    } catch (e) {
+      debugPrint('FirestoreSyncService updateNote enqueued: $e');
+      await _queue.enqueue(
+        uid: _uid,
+        entityType: 'note',
+        entityId: cleanId,
+        canonicalKey: identity.canonicalKey,
+        operation: 'upsert',
+        payload: payload,
+        errorMessage: e.toString(),
+      );
+      return false;
+    }
+  }
+
+  /// Elimina una nota específica en `users/{uid}/notes/{remoteId}` usando su `remote_id` estable.
+  Future<bool> deleteNote({
+    required String remoteId,
+    VerseIdentity? identity,
+  }) async {
+    if (!_hasUser) return false;
+    final cleanId = remoteId.trim();
+    if (cleanId.isEmpty) return false;
+
+    try {
+      await _deleteCollectionDoc('notes', cleanId);
+      return true;
+    } catch (e) {
+      debugPrint('FirestoreSyncService deleteNote enqueued: $e');
+      await _queue.enqueue(
+        uid: _uid,
+        entityType: 'note',
+        entityId: cleanId,
+        canonicalKey: identity?.canonicalKey,
+        operation: 'delete',
+        payload: {
+          'uid': _uid,
+          'remote_id': cleanId,
+          if (identity != null) 'canonical_key': identity.canonicalKey,
+        },
+        errorMessage: e.toString(),
+      );
+      return false;
     }
   }
 

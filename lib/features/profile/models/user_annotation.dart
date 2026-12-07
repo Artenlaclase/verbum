@@ -193,6 +193,7 @@ class UserHighlight {
 
 class UserNote {
   final int? id;
+  final String? remoteId;
   final int perfilId;
   final int versiculoId;
   final String contenido;
@@ -211,6 +212,7 @@ class UserNote {
 
   const UserNote({
     this.id,
+    this.remoteId,
     this.perfilId = 1,
     required this.versiculoId,
     required this.contenido,
@@ -230,6 +232,7 @@ class UserNote {
   /// conservando por defecto `versiculoId` con el ID legado para compatibilidad temporal.
   factory UserNote.withIdentity({
     int? id,
+    String? remoteId,
     int perfilId = 1,
     required VerseIdentity identity,
     int? versiculoId,
@@ -241,6 +244,7 @@ class UserNote {
   }) {
     return UserNote(
       id: id,
+      remoteId: remoteId,
       perfilId: perfilId,
       versiculoId: versiculoId ?? identity.legacyNumericId,
       contenido: contenido,
@@ -318,6 +322,7 @@ class UserNote {
     }
     return UserNote(
       id: id,
+      remoteId: remoteId,
       perfilId: perfilId,
       versiculoId: versiculoId,
       contenido: contenido,
@@ -350,6 +355,7 @@ class UserNote {
   Map<String, dynamic> toExtendedMap() {
     return {
       ...toMap(),
+      if (remoteId != null) 'remote_id': remoteId,
       if (canonicalKey != null) 'canonical_key': canonicalKey,
       if (editionCode != null) 'edition_code': editionCode,
       if (schemaVersion != null) 'schema_version': schemaVersion,
@@ -369,6 +375,7 @@ class UserNote {
     final parsed = _extractIdentityFieldsFromMap(map);
     return UserNote(
       id: map['id'] as int?,
+      remoteId: map['remote_id'] as String?,
       perfilId: map['perfil_id'] as int? ?? 1,
       versiculoId: map['versiculo_id'] as int,
       contenido: map['contenido'] as String,

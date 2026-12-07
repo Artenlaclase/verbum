@@ -660,13 +660,20 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
               onPressed: () async {
                 if (noteController.text.trim().isNotEmpty) {
                   final profileRepo = ref.read(profileRepositoryProvider);
-                  await profileRepo.addNote(verse.id, noteController.text.trim());
+                  await profileRepo.addNote(
+                    verse.id,
+                    noteController.text.trim(),
+                    identity: verse.identity,
+                  );
+                  ref.invalidate(notesForVerseProvider(verse.identity));
                   ref.invalidate(readingStatsProvider);
                 }
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Nota guardada')),
-                );
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Nota guardada')),
+                  );
+                }
               },
               child: const Text('Guardar Nota'),
             ),
