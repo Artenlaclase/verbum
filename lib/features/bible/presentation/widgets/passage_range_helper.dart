@@ -115,9 +115,70 @@ class VerseSelectionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final countLabel = selection.count == 1
         ? '1 versículo'
         : '${selection.count} versículos';
+
+    final infoSection = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 2),
+          child: Icon(
+            Icons.checklist_rounded,
+            color: AppTheme.primaryGold,
+            size: 20,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                selection.displayReference,
+                softWrap: true,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '$countLabel · Toca otro versículo para ajustar el rango',
+                softWrap: true,
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actionsSection = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton(
+          onPressed: onCancel,
+          child: const Text('Cancelar'),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.primaryGold,
+            foregroundColor: Colors.black,
+          ),
+          onPressed: onSave,
+          icon: const Icon(Icons.bookmark_added_rounded, size: 16),
+          label: const Text('Guardar pasaje'),
+        ),
+      ],
+    );
 
     return Material(
       elevation: 8,
@@ -134,46 +195,38 @@ class VerseSelectionBar extends StatelessWidget {
               ),
             ),
           ),
-          child: Row(
-            children: [
-              const Icon(Icons.checklist_rounded, color: AppTheme.primaryGold, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final useStackedLayout =
+                  constraints.maxWidth < 600 || textScale > 1.2;
+
+              if (useStackedLayout) {
+                return Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      selection.displayReference,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                    Text(
-                      '$countLabel · Toca otro versículo para ajustar el rango',
-                      style: const TextStyle(fontSize: 11.5, color: Colors.grey),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    infoSection,
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: actionsSection,
                     ),
                   ],
-                ),
-              ),
-              TextButton(
-                onPressed: onCancel,
-                child: const Text('Cancelar'),
-              ),
-              const SizedBox(width: 6),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryGold,
-                  foregroundColor: Colors.black,
-                ),
-                onPressed: onSave,
-                icon: const Icon(Icons.bookmark_added_rounded, size: 16),
-                label: const Text('Guardar pasaje'),
-              ),
-            ],
+                );
+              }
+
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: infoSection),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    flex: 0,
+                    child: actionsSection,
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
