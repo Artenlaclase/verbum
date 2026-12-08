@@ -76,6 +76,7 @@ class FirestoreSyncService {
   final SyncQueueService? _queueOverride;
   final Set<String> _inFlightFlushUids = <String>{};
   final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
+  final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
 
   static const Duration _timeout = Duration(seconds: 10);
   static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
@@ -275,26 +276,31 @@ class FirestoreSyncService {
             break;
           case 'passage':
             if (op.operation == 'delete') {
-              // Tombstone remoto persistente para sincronización multidispositivo
-              await _userDoc()
-                  .collection('passages')
-                  .doc(op.entityId)
-                  .set(
-                    {
-                      'remote_id': op.entityId,
-                      'deleted': true,
-                      'deleted_at': DateTime.now().toUtc().toIso8601String(),
-                      'updated_at': DateTime.now().toUtc().toIso8601String(),
-                    },
-                    SetOptions(merge: true),
-                  )
-                  .timeout(_timeout);
+              // Ruta unificada con _writeCollectionDoc y UID obligatorio en el tombstone
+              final nowIso = DateTime.now().toUtc().toIso8601String();
+              final tombstonePayload = <String, dynamic>{
+                'uid': activeUid,
+                'remote_id': op.entityId,
+                'deleted': true,
+                'deleted_at': (op.payload['deleted_at'] as String?) ?? nowIso,
+                'updated_at': (op.payload['updated_at'] as String?) ?? nowIso,
+              };
+              await _writeCollectionDoc(
+                'passages',
+                op.entityId,
+                tombstonePayload,
+              );
             } else {
-              await _userDoc()
-                  .collection('passages')
-                  .doc(op.entityId)
-                  .set(op.payload, SetOptions(merge: true))
-                  .timeout(_timeout);
+              final passagePayload = <String, dynamic>{
+                ...op.payload,
+                'uid': activeUid,
+                'remote_id': op.entityId,
+              };
+              await _writeCollectionDoc(
+                'passages',
+                op.entityId,
+                passagePayload,
+              );
             }
             break;
           case 'history':
@@ -323,6 +329,35 @@ class FirestoreSyncService {
     } finally {
       _inFlightFlushUids.remove(activeUid);
     }
+  }
+
+  /// Recuperación controlada de operaciones `isDeadLetter` por errores transitorios.
+  ///
+  /// - Respeta un cooldown por UID para evitar ráfagas de recuperación.
+  /// - Nunca reactiva errores permanentes ni registros históricos ambiguos.
+  /// - Limitado a [SyncQueueService.maxDeadLetterRecoveries] ciclos por operación
+  ///   para impedir reintentos infinitos y preservar cualquier operación irrecuperable.
+  Future<int> recoverDeadLetterOperations({
+    bool respectCooldown = true,
+    Duration cooldown = const Duration(minutes: 1),
+  }) async {
+    if (!_hasUser) return 0;
+    final activeUid = _uid!;
+    if (_inFlightFlushUids.contains(activeUid)) return 0;
+
+    final now = DateTime.now();
+    if (respectCooldown) {
+      final last = _lastDeadLetterRecoveryByUid[activeUid];
+      if (last != null && now.difference(last) < cooldown) {
+        return 0;
+      }
+    }
+
+    final reactivated = await _queue.retryDeadLetters(uid: activeUid);
+    if (reactivated == 0) return 0;
+
+    _lastDeadLetterRecoveryByUid[activeUid] = now;
+    return flushPendingOperations(respectCooldown: false);
   }
 
   Future<void> _flushBeforeRead() async {

@@ -188,6 +188,11 @@ class OfflineSyncCoordinator {
           respectCooldown: !bypassCooldown,
           cooldown: _cooldownDuration,
         );
+        if (bypassCooldown) {
+          await FirestoreSyncService.instance.recoverDeadLetterOperations(
+            respectCooldown: true,
+          );
+        }
       }
     } catch (e) {
       debugPrint('OfflineSyncCoordinator flush warning ($uid): $e');

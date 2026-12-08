@@ -47,6 +47,12 @@ bool _isAmbiguousAnnotationPayload(
 }
 
 /// Operación encolada para sincronización eventual con Cloud Firestore.
+enum SyncFailureCategory {
+  transient,
+  permanent,
+  ambiguous,
+}
+
 class SyncOperation {
   final String id;
   final String uid;
@@ -59,6 +65,8 @@ class SyncOperation {
   final int revision;
   final bool isDeadLetter;
   final bool isAmbiguousLegacy;
+  final String? failureCategory; // transient, permanent, ambiguous
+  final int deadLetterRecoveryCount;
   final String? lastError;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -75,6 +83,8 @@ class SyncOperation {
     this.revision = 1,
     this.isDeadLetter = false,
     this.isAmbiguousLegacy = false,
+    this.failureCategory,
+    this.deadLetterRecoveryCount = 0,
     this.lastError,
     required this.createdAt,
     required this.updatedAt,
@@ -86,6 +96,9 @@ class SyncOperation {
       isAmbiguousLegacy ||
       _isAmbiguousAnnotationPayload(entityType, canonicalKey, payload);
 
+  /// Indica si la operación falló por un error permanente no recuperable automáticamente.
+  bool get isPermanentFailure => failureCategory == 'permanent';
+
   SyncOperation copyWith({
     String? canonicalKey,
     String? operation,
@@ -94,6 +107,9 @@ class SyncOperation {
     int? revision,
     bool? isDeadLetter,
     bool? isAmbiguousLegacy,
+    String? failureCategory,
+    bool clearFailureCategory = false,
+    int? deadLetterRecoveryCount,
     String? lastError,
     DateTime? updatedAt,
   }) {
@@ -109,6 +125,11 @@ class SyncOperation {
       revision: revision ?? this.revision,
       isDeadLetter: isDeadLetter ?? this.isDeadLetter,
       isAmbiguousLegacy: isAmbiguousLegacy ?? this.isAmbiguousLegacy,
+      failureCategory: clearFailureCategory
+          ? null
+          : (failureCategory ?? this.failureCategory),
+      deadLetterRecoveryCount:
+          deadLetterRecoveryCount ?? this.deadLetterRecoveryCount,
       lastError: lastError,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -127,6 +148,9 @@ class SyncOperation {
         'revision': revision,
         'is_dead_letter': isDeadLetter,
         'is_ambiguous_legacy': isAmbiguousLegacy,
+        if (failureCategory != null) 'failure_category': failureCategory,
+        if (deadLetterRecoveryCount > 0)
+          'dead_letter_recovery_count': deadLetterRecoveryCount,
         'last_error': lastError,
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
@@ -157,6 +181,10 @@ class SyncOperation {
       revision: map['revision'] as int? ?? 1,
       isDeadLetter: map['is_dead_letter'] as bool? ?? false,
       isAmbiguousLegacy: ambiguous,
+      failureCategory: ambiguous
+          ? 'ambiguous'
+          : (map['failure_category'] as String?),
+      deadLetterRecoveryCount: map['dead_letter_recovery_count'] as int? ?? 0,
       lastError: map['last_error'] as String?,
       createdAt: DateTime.tryParse(map['created_at'] as String? ?? '') ??
           DateTime.now(),
@@ -177,6 +205,44 @@ class SyncQueueService {
 
   static const String _prefsKeyPrefix = 'verbum_sync_queue_v2_';
   static const int maxRetries = 5;
+  static const int maxDeadLetterRecoveries = 2;
+
+  /// Clasifica un error de sincronización en transitorio o permanente.
+  ///
+  /// - Permanentes: validación/argumentos inválidos, denegación de reglas/permisos
+  ///   (`permission-denied`, `invalid-argument`, `failed-precondition`, HTTP 400/401/403).
+  /// - Transitorios: fallos de red, timeouts, emulador/servidor no disponible (5xx/429).
+  static SyncFailureCategory classifyError(Object error) {
+    if (error is ArgumentError || error is FormatException) {
+      return SyncFailureCategory.permanent;
+    }
+    final msg = error.toString().toLowerCase();
+    const permanentMarkers = <String>[
+      'permission-denied',
+      'permission_denied',
+      'missing or insufficient permissions',
+      'invalid-argument',
+      'invalid_argument',
+      'failed-precondition',
+      'failed_precondition',
+      'unauthenticated',
+      'http 400',
+      'http 401',
+      'http 403',
+      'status 400',
+      'status 401',
+      'status 403',
+      'write 400',
+      'write 401',
+      'write 403',
+    ];
+    for (final marker in permanentMarkers) {
+      if (msg.contains(marker)) {
+        return SyncFailureCategory.permanent;
+      }
+    }
+    return SyncFailureCategory.transient;
+  }
 
   final ValueNotifier<SyncState> state = ValueNotifier(SyncState.initial());
   final Map<String, Future<void>> _uidMutationLocks = <String, Future<void>>{};
@@ -381,6 +447,9 @@ class SyncQueueService {
           revision: existing.revision + 1,
           isDeadLetter: false,
           isAmbiguousLegacy: isAmbiguous,
+          failureCategory: isAmbiguous ? 'ambiguous' : null,
+          clearFailureCategory: !isAmbiguous,
+          deadLetterRecoveryCount: 0,
           retryCount: 0,
           lastError: effectiveError,
           updatedAt: now,
@@ -421,20 +490,34 @@ class SyncQueueService {
     });
   }
 
-  /// Reactiva operaciones en estado `isDeadLetter` para reintentarlas al recuperar conectividad.
-  /// Nunca reactiva operaciones marcadas como históricas ambiguas (`requiresManualReview`).
-  Future<int> retryDeadLetters({String? uid}) async {
+  /// Reactiva de forma controlada operaciones en estado `isDeadLetter` por errores
+  /// transitorios para reintentarlas al recuperar conectividad.
+  ///
+  /// - Nunca reactiva operaciones históricas ambiguas (`requiresManualReview`).
+  /// - Por defecto omite errores permanentes (`isPermanentFailure`).
+  /// - Impone el tope [maxDeadLetterRecoveries] por operación para impedir reintentos infinitos,
+  ///   conservando siempre la operación en `isDeadLetter` sin pérdida de datos.
+  Future<int> retryDeadLetters({
+    String? uid,
+    bool includePermanent = false,
+  }) async {
     final effectiveUid = _normalizeUid(uid);
     return _runSerializedForUid(effectiveUid, () async {
       final queue = await loadQueue(uid: effectiveUid);
       int reactivated = 0;
       final updated = queue.map((op) {
-        if (op.isDeadLetter && !op.requiresManualReview) {
+        final eligible = op.isDeadLetter &&
+            !op.requiresManualReview &&
+            (includePermanent || !op.isPermanentFailure) &&
+            op.deadLetterRecoveryCount < maxDeadLetterRecoveries;
+        if (eligible) {
           reactivated++;
           return op.copyWith(
             isDeadLetter: false,
             retryCount: 0,
             revision: op.revision + 1,
+            deadLetterRecoveryCount: op.deadLetterRecoveryCount + 1,
+            clearFailureCategory: true,
             updatedAt: DateTime.now(),
           );
         }
@@ -534,6 +617,7 @@ class SyncQueueService {
           });
         } catch (e) {
           lastError = e.toString();
+          final category = classifyError(e);
           await _runSerializedForUid(effectiveUid, () async {
             final current = await loadQueue(uid: effectiveUid);
             final idx = current.indexWhere(
@@ -542,13 +626,17 @@ class SyncQueueService {
             // Solo registrar reintento/dead-letter si no llegó una revisión más nueva
             if (idx >= 0) {
               final nextRetry = current[idx].retryCount + 1;
-              final exhausted = nextRetry >= maxRetries;
+              final isPermanent = category == SyncFailureCategory.permanent;
+              final exhausted = isPermanent || nextRetry >= maxRetries;
               current[idx] = current[idx].copyWith(
                 retryCount: nextRetry,
                 isDeadLetter: exhausted,
-                lastError: exhausted
-                    ? 'Máximo de reintentos ($maxRetries) alcanzado: $lastError'
-                    : lastError,
+                failureCategory: category.name,
+                lastError: isPermanent
+                    ? 'Error permanente (dead-letter sin reintento automático): $lastError'
+                    : (exhausted
+                        ? 'Máximo de reintentos ($maxRetries) alcanzado: $lastError'
+                        : lastError),
                 updatedAt: DateTime.now(),
               );
               await _saveQueue(current, uid: effectiveUid);
