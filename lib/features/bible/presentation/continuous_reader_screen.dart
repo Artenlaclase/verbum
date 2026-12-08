@@ -15,6 +15,7 @@ import '../../profile/models/saved_passage.dart';
 import '../models/bible_book.dart';
 import '../models/bible_verse.dart';
 import 'widgets/passage_range_helper.dart';
+import 'widgets/verse_note_marker.dart';
 import 'widgets/verse_notes_sheet.dart';
 
 class ContinuousReaderScreen extends ConsumerStatefulWidget {
@@ -263,6 +264,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
       bgColor = Colors.white;
       textColor = const Color(0xFF1A1A1A);
     }
+    final notesByKey = ref.watch(notesByCanonicalKeyProvider);
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -389,6 +391,7 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                         ),
                         children: block.verses.expand((verse) {
                           final highlightColorHex = _highlights[verse.canonicalKey];
+                          final verseNotes = notesByKey[verse.canonicalKey] ?? const [];
                           final isInRange = _activeRange?.containsVerse(verse) ?? false;
                           Color? highlightBg;
                           if (isInRange) {
@@ -411,19 +414,36 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                           return [
                             WidgetSpan(
                               alignment: PlaceholderAlignment.middle,
-                              child: GestureDetector(
-                                onTap: handleVerseTap,
-                                onLongPress: () => _startRangeSelection(verse),
-                                child: Padding(
-                                  padding: const EdgeInsets.only(left: 6.0, right: 6.0),
-                                  child: Text(
-                                    '${verse.numero}',
-                                    style: TextStyle(
-                                      fontSize: _fontSize * 0.7,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppTheme.primaryGold,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 6.0, right: 6.0),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: handleVerseTap,
+                                      onLongPress: () => _startRangeSelection(verse),
+                                      child: Text(
+                                        '${verse.numero}',
+                                        style: TextStyle(
+                                          fontSize: _fontSize * 0.7,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppTheme.primaryGold,
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    if (verseNotes.isNotEmpty)
+                                      VerseNoteMarker(
+                                        notes: verseNotes,
+                                        fontSize: _fontSize,
+                                        onTap: () => VerseNotesSheet.show(
+                                          context,
+                                          verse: verse,
+                                          referenceLabel:
+                                              '${block.book.nombre} ${verse.capitulo}:${verse.numero}',
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             ),

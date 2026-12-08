@@ -98,6 +98,22 @@ final allNotesProvider = FutureProvider<List<UserNote>>((ref) async {
   return repo.getAllNotes();
 });
 
+// Índice reactivo de notas por canonicalKey derivado de allNotesProvider.
+// Evita consultas individuales a Firestore por cada versículo y excluye históricos ambiguos.
+final notesByCanonicalKeyProvider = Provider<Map<String, List<UserNote>>>((ref) {
+  final notesAsync = ref.watch(allNotesProvider);
+  final notes = notesAsync.asData?.value;
+  if (notes == null || notes.isEmpty) return const {};
+
+  final grouped = <String, List<UserNote>>{};
+  for (final note in notes) {
+    final key = note.canonicalKey;
+    if (key == null || key.isEmpty) continue;
+    grouped.putIfAbsent(key, () => <UserNote>[]).add(note);
+  }
+  return grouped;
+});
+
 // Notifier para filtro de etiquetas de pasajes
 class SelectedTagNotifier extends Notifier<String> {
   @override

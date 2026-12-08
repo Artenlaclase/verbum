@@ -12,6 +12,7 @@ import '../../profile/models/saved_passage.dart';
 import '../models/bible_book.dart';
 import '../models/bible_verse.dart';
 import 'widgets/passage_range_helper.dart';
+import 'widgets/verse_note_marker.dart';
 import 'widgets/verse_notes_sheet.dart';
 import 'continuous_reader_screen.dart';
 
@@ -131,6 +132,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final notesByKey = ref.watch(notesByCanonicalKeyProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -203,6 +205,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
               itemBuilder: (context, index) {
                 final verse = _verses[index];
                 final highlightColorHex = _highlights[verse.canonicalKey];
+                final verseNotes = notesByKey[verse.canonicalKey] ?? const [];
                 final isInRange = _activeRange?.containsVerse(verse) ?? false;
 
                 Color? highlightBg;
@@ -250,13 +253,28 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                             alignment: PlaceholderAlignment.middle,
                             child: Padding(
                               padding: const EdgeInsets.only(right: 8.0),
-                              child: Text(
-                                '${verse.numero}',
-                                style: TextStyle(
-                                  fontSize: _fontSize * 0.72,
-                                  fontWeight: FontWeight.bold,
-                                  color: AppTheme.primaryGold,
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    '${verse.numero}',
+                                    style: TextStyle(
+                                      fontSize: _fontSize * 0.72,
+                                      fontWeight: FontWeight.bold,
+                                      color: AppTheme.primaryGold,
+                                    ),
+                                  ),
+                                  if (verseNotes.isNotEmpty)
+                                    VerseNoteMarker(
+                                      notes: verseNotes,
+                                      fontSize: _fontSize,
+                                      onTap: () => VerseNotesSheet.show(
+                                        context,
+                                        verse: verse,
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
