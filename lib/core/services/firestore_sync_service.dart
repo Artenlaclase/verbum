@@ -1138,6 +1138,41 @@ class FirestoreSyncService {
     return true;
   }
 
+  /// Registra durablemente la eliminación de una nota en `SyncQueueService`
+  /// (write-ahead) por `remote_id` y `UID` antes de confirmar al usuario y
+  /// dispara la sincronización en background sin bloquear la interfaz.
+  Future<bool> enqueueAndSyncNoteDelete({
+    required String remoteId,
+    VerseIdentity? identity,
+  }) async {
+    if (!_hasUser) return false;
+    final cleanId = remoteId.trim();
+    if (cleanId.isEmpty) return false;
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'note',
+      entityId: cleanId,
+      canonicalKey: identity?.canonicalKey,
+      operation: 'delete',
+      payload: {
+        'uid': _uid,
+        'remote_id': cleanId,
+        if (identity != null) 'canonical_key': identity.canonicalKey,
+        'deleted_at': nowIso,
+      },
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: false).catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncNoteDelete flush: $e');
+        return 0;
+      }),
+    );
+    return true;
+  }
+
   /// Guarda una nota en `users/{uid}/notes` utilizando identidad canónica.
   /// - Genera un ID remoto único y estable ante reintentos (conserva `remote_id` si existe
   ///   o deriva un ID determinista a partir de identidad + contenido + fecha de creación).
@@ -1375,12 +1410,48 @@ class FirestoreSyncService {
     }
   }
 
-  Future<int> getAnnotationsCount() async {
+  Future<int> getAnnotationsCount({Duration? timeout}) async {
     if (!_hasUser) return 0;
+    final effectiveTimeout = timeout ?? _effectiveTimeout;
     try {
-      final notesSnap = await _userDoc().collection('notes').get().timeout(_timeout);
-      final hlSnap = await _userDoc().collection('highlights').get().timeout(_timeout);
-      return notesSnap.docs.length + hlSnap.docs.length;
+      final results = await Future.wait<List<Map<String, dynamic>>>([
+        _readCollectionDocs('notes').timeout(effectiveTimeout),
+        _readCollectionDocs('highlights').timeout(effectiveTimeout),
+      ]);
+      final noteIds = <String>{};
+      for (final d in results[0]) {
+        final docUid = d['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+        final rid = (d['remote_id'] as String?)?.trim();
+        noteIds.add((rid != null && rid.isNotEmpty) ? rid : d.hashCode.toString());
+      }
+      final hlIds = <String>{};
+      for (final d in results[1]) {
+        final docUid = d['uid'] as String?;
+        if (docUid != null && docUid != _uid) continue;
+        final rid = (d['remote_id'] as String?)?.trim();
+        hlIds.add((rid != null && rid.isNotEmpty) ? rid : d.hashCode.toString());
+      }
+
+      // Aplicar operaciones pendientes locales para reflejar borrados/altas inmediatas
+      final pending = await _queue.loadQueue(uid: _uid);
+      for (final op in pending) {
+        if (op.requiresManualReview) continue;
+        if (op.entityType == 'note') {
+          if (op.operation == 'delete') {
+            noteIds.remove(op.entityId);
+          } else if (op.operation == 'upsert') {
+            noteIds.add(op.entityId);
+          }
+        } else if (op.entityType == 'highlight') {
+          if (op.operation == 'delete') {
+            hlIds.remove(op.entityId);
+          } else if (op.operation == 'upsert') {
+            hlIds.add(op.entityId);
+          }
+        }
+      }
+      return noteIds.length + hlIds.length;
     } catch (e) {
       debugPrint('FirestoreSyncService getAnnotationsCount: $e');
       return 0;

@@ -9,7 +9,7 @@ import '../../models/bible_verse.dart';
 /// Hoja modal compartida entre ChapterReaderScreen y ContinuousReaderScreen
 /// para consultar, crear, editar y eliminar notas personales de un versículo
 /// mediante `notesForVerseProvider(verse.identity)` y `remoteId` estable.
-class VerseNotesSheet extends ConsumerWidget {
+class VerseNotesSheet extends ConsumerStatefulWidget {
   final BibleVerse verse;
   final String referenceLabel;
 
@@ -38,7 +38,18 @@ class VerseNotesSheet extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<VerseNotesSheet> createState() => _VerseNotesSheetState();
+}
+
+class _VerseNotesSheetState extends ConsumerState<VerseNotesSheet> {
+  final Set<String> _deletingRemoteIds = <String>{};
+  bool _isMutating = false;
+
+  BibleVerse get verse => widget.verse;
+  String get referenceLabel => widget.referenceLabel;
+
+  @override
+  Widget build(BuildContext context) {
     final identity = verse.identity;
     final notesAsync = ref.watch(notesForVerseProvider(identity));
     final theme = Theme.of(context);
@@ -80,7 +91,8 @@ class VerseNotesSheet extends ConsumerWidget {
                     ),
                   ),
                   TextButton.icon(
-                    onPressed: () => _showNoteEditorDialog(context, ref),
+                    onPressed:
+                        _isMutating ? null : () => _showNoteEditorDialog(context),
                     icon: const Icon(Icons.add_rounded, size: 18),
                     label: const Text('Nueva'),
                   ),
@@ -139,7 +151,9 @@ class VerseNotesSheet extends ConsumerWidget {
                               ),
                               const SizedBox(height: 12),
                               ElevatedButton.icon(
-                                onPressed: () => _showNoteEditorDialog(context, ref),
+                                onPressed: _isMutating
+                                    ? null
+                                    : () => _showNoteEditorDialog(context),
                                 icon: const Icon(Icons.edit_note_rounded, size: 18),
                                 label: const Text('Añadir nota'),
                               ),
@@ -185,36 +199,63 @@ class VerseNotesSheet extends ConsumerWidget {
                                     _formatDate(note.fechaModificacion),
                                     style: const TextStyle(fontSize: 11, color: Colors.grey),
                                   ),
-                                  if (canMutate)
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          icon: const Icon(Icons.edit_outlined, size: 18),
-                                          tooltip: 'Editar nota',
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () => _showNoteEditorDialog(
-                                            context,
-                                            ref,
-                                            existingNote: note,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.delete_outline_rounded,
-                                            size: 18,
-                                            color: Colors.redAccent,
-                                          ),
-                                          tooltip: 'Eliminar nota',
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () => _confirmDeleteNote(
-                                            context,
-                                            ref,
-                                            note,
-                                          ),
-                                        ),
-                                      ],
+                                  if (canMutate) ...[
+                                    Builder(
+                                      builder: (_) {
+                                        final rid = note.remoteId!.trim();
+                                        final isDeletingThis =
+                                            _deletingRemoteIds.contains(rid);
+                                        return Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              icon: const Icon(
+                                                Icons.edit_outlined,
+                                                size: 18,
+                                              ),
+                                              tooltip: 'Editar nota',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onPressed: (_isMutating ||
+                                                      isDeletingThis)
+                                                  ? null
+                                                  : () => _showNoteEditorDialog(
+                                                        context,
+                                                        existingNote: note,
+                                                      ),
+                                            ),
+                                            IconButton(
+                                              icon: isDeletingThis
+                                                  ? const SizedBox(
+                                                      width: 16,
+                                                      height: 16,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                    )
+                                                  : const Icon(
+                                                      Icons
+                                                          .delete_outline_rounded,
+                                                      size: 18,
+                                                      color: Colors.redAccent,
+                                                    ),
+                                              tooltip: 'Eliminar nota',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onPressed: (_isMutating ||
+                                                      isDeletingThis)
+                                                  ? null
+                                                  : () => _confirmDeleteNote(
+                                                        context,
+                                                        note,
+                                                      ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -233,10 +274,10 @@ class VerseNotesSheet extends ConsumerWidget {
   }
 
   Future<void> _showNoteEditorDialog(
-    BuildContext context,
-    WidgetRef ref, {
+    BuildContext context, {
     UserNote? existingNote,
   }) async {
+    if (_isMutating) return;
     final isEdit = existingNote != null;
     final controller = TextEditingController(text: existingNote?.contenido ?? '');
 
@@ -331,46 +372,79 @@ class VerseNotesSheet extends ConsumerWidget {
 
   Future<void> _confirmDeleteNote(
     BuildContext context,
-    WidgetRef ref,
     UserNote note,
   ) async {
-    final remoteId = note.remoteId;
-    if (remoteId == null || remoteId.trim().isEmpty) return;
+    final remoteId = note.remoteId?.trim();
+    if (remoteId == null || remoteId.isEmpty) return;
+    if (_isMutating || _deletingRemoteIds.contains(remoteId)) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Eliminar nota'),
-        content: const Text('¿Deseas eliminar esta nota personal de forma permanente?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dCtx, false),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              foregroundColor: Colors.white,
+      builder: (dCtx) {
+        bool submitted = false;
+        return StatefulBuilder(
+          builder: (_, setDialogState) => AlertDialog(
+            title: const Text('Eliminar nota'),
+            content: const Text(
+              '¿Deseas eliminar esta nota personal de forma permanente?',
             ),
-            onPressed: () => Navigator.pop(dCtx, true),
-            child: const Text('Eliminar'),
+            actions: [
+              TextButton(
+                onPressed: submitted ? null : () => Navigator.pop(dCtx, false),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: submitted
+                    ? null
+                    : () {
+                        setDialogState(() => submitted = true);
+                        Navigator.pop(dCtx, true);
+                      },
+                child: const Text('Eliminar'),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
+    if (_isMutating || _deletingRemoteIds.contains(remoteId)) return;
 
-    final profileRepo = ref.read(profileRepositoryProvider);
-    final identity = verse.identity;
-    await profileRepo.deleteNote(remoteId: remoteId, identity: identity);
-    ref.invalidate(notesForVerseProvider(identity));
-    ref.invalidate(allNotesProvider);
-    ref.invalidate(readingStatsProvider);
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nota eliminada')),
-      );
+    setState(() {
+      _isMutating = true;
+      _deletingRemoteIds.add(remoteId);
+    });
+
+    try {
+      final profileRepo = ref.read(profileRepositoryProvider);
+      final identity = verse.identity;
+      await profileRepo.deleteNote(remoteId: remoteId, identity: identity);
+      ref.invalidate(notesForVerseProvider(identity));
+      ref.invalidate(allNotesProvider);
+      ref.invalidate(readingStatsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Nota eliminada')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo eliminar la nota: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingRemoteIds.remove(remoteId);
+          _isMutating = false;
+        });
+      }
     }
   }
 

@@ -8,6 +8,7 @@ import '../../../core/providers/app_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/entitlement_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
+import '../../../core/services/sync_queue_service.dart';
 import '../../../core/utils/id_generator.dart';
 import '../../../core/utils/legacy_verse_id_resolver.dart';
 import '../../../core/utils/verse_identity.dart';
@@ -810,6 +811,85 @@ class ProfileRepository {
     return noteKeys.length + highlightKeys.length;
   }
 
+  /// Reconcilia una lista de notas con las operaciones pendientes en `SyncQueueService`
+  /// para garantizar consistencia inmediata (*read-your-own-writes*) sin esperar a Firestore ni F5.
+  Future<List<UserNote>> _applyPendingNoteQueueOverlay(
+    List<UserNote> baseNotes, {
+    required String? uid,
+    String? filterCanonicalKey,
+  }) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return baseNotes;
+
+    final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+    final noteOps = pending
+        .where((op) => op.entityType == 'note' && !op.requiresManualReview)
+        .toList();
+    if (noteOps.isEmpty) return baseNotes;
+
+    final deletedIds = <String>{};
+    final upsertsByRemoteId = <String, UserNote>{};
+    for (final op in noteOps) {
+      if (op.operation == 'delete') {
+        deletedIds.add(op.entityId);
+        upsertsByRemoteId.remove(op.entityId);
+      } else if (op.operation == 'upsert') {
+        deletedIds.remove(op.entityId);
+        try {
+          final mergedMap = Map<String, dynamic>.from(op.payload)
+            ..['remote_id'] = op.entityId;
+          final note = UserNote.fromMap(mergedMap);
+          if (filterCanonicalKey == null ||
+              note.canonicalKey == filterCanonicalKey) {
+            upsertsByRemoteId[op.entityId] = note;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final result = <UserNote>[];
+    final seenRemoteIds = <String>{};
+    for (final note in baseNotes) {
+      final rid = note.remoteId?.trim();
+      if (rid != null && rid.isNotEmpty) {
+        if (deletedIds.contains(rid)) continue;
+        if (upsertsByRemoteId.containsKey(rid)) {
+          result.add(upsertsByRemoteId.remove(rid)!);
+          seenRemoteIds.add(rid);
+          continue;
+        }
+        seenRemoteIds.add(rid);
+      }
+      result.add(note);
+    }
+
+    for (final entry in upsertsByRemoteId.entries) {
+      if (!seenRemoteIds.contains(entry.key)) {
+        result.add(entry.value);
+      }
+    }
+
+    result.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
+    return result;
+  }
+
+  /// Hidrata la caché local Web (`notesPrefsKeyForUid`) con el snapshot reconciliado
+  /// para evitar que el conteo de límites o lecturas offline operen con caché incompleta.
+  Future<void> _hydrateNotesWebCache(
+    List<UserNote> notes, {
+    required String? uid,
+  }) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = notes.map((n) => jsonEncode(n.toExtendedMap())).toList();
+      await prefs.setStringList(notesPrefsKeyForUid(cleanUid), encoded);
+    } catch (e) {
+      debugPrint('ProfileRepository _hydrateNotesWebCache warning: $e');
+    }
+  }
+
   Future<void> _enforceAnnotationLimit() async {
     UserEntitlement entitlement = UserEntitlement.caminoAbierto();
     try {
@@ -824,7 +904,22 @@ class ProfileRepository {
     }
     if (entitlement.isCustodio) return;
 
-    final current = await _countLocalAnnotations();
+    int current = await _countLocalAnnotations();
+    // Si la caché local aún está por debajo del límite (p. ej. sesión nueva con caché incompleta),
+    // consultar Firestore con timeout corto acotado sin bloquear si el servidor está caído.
+    if (current < VerbumPlanLimits.maxFreeAnnotations) {
+      try {
+        final cloudCount = await _firestore.getAnnotationsCount(
+          timeout: _entitlementTimeout,
+        );
+        if (cloudCount > current) {
+          current = cloudCount;
+        }
+      } catch (e) {
+        debugPrint('ProfileRepository _enforceAnnotationLimit cloud count warning: $e');
+      }
+    }
+
     if (current >= VerbumPlanLimits.maxFreeAnnotations) {
       throw const PlanLimitExceededException(
         feature: 'notas y subrayados',
@@ -1718,7 +1813,13 @@ class ProfileRepository {
       try {
         final sqliteNotes =
             await getNotesByCanonicalKeySqlite(identity.canonicalKey);
-        if (sqliteNotes.isNotEmpty) return sqliteNotes;
+        if (sqliteNotes.isNotEmpty) {
+          return _applyPendingNoteQueueOverlay(
+            sqliteNotes,
+            uid: _currentUid,
+            filterCanonicalKey: identity.canonicalKey,
+          );
+        }
       } catch (e) {
         debugPrint('ProfileRepository getNotesForVerse SQLite warning: $e');
       }
@@ -1727,17 +1828,28 @@ class ProfileRepository {
     try {
       final cloudNotes =
           await _firestore.getNotesByCanonicalKey(identity.canonicalKey);
-      if (cloudNotes.isNotEmpty) return cloudNotes;
+      if (cloudNotes.isNotEmpty) {
+        return _applyPendingNoteQueueOverlay(
+          cloudNotes,
+          uid: _currentUid,
+          filterCanonicalKey: identity.canonicalKey,
+        );
+      }
     } catch (e) {
       debugPrint('ProfileRepository getNotesForVerse cloud warning: $e');
     }
 
     final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
-      return getNotesByCanonicalKeyWeb(
+      final webNotes = await getNotesByCanonicalKeyWeb(
         identity.canonicalKey,
         uid: uid,
         includeLegacyGlobalFallback: true,
+      );
+      return _applyPendingNoteQueueOverlay(
+        webNotes,
+        uid: uid,
+        filterCanonicalKey: identity.canonicalKey,
       );
     }
     return [];
@@ -1895,39 +2007,56 @@ class ProfileRepository {
       await deleteNoteWeb(remoteId: remoteId, uid: uid);
     }
 
-    await _firestore.deleteNote(remoteId: remoteId, identity: identity);
+    // Registrar eliminación durablemente en SyncQueueService (write-ahead) por remoteId y UID
+    try {
+      await _firestore.enqueueAndSyncNoteDelete(
+        remoteId: remoteId,
+        identity: identity,
+      );
+    } catch (e) {
+      debugPrint('ProfileRepository deleteNote Firestore queue warning: $e');
+    }
   }
 
   Future<List<UserNote>> getAllNotes() async {
     if (!_isAuthenticated) return [];
 
+    final uid = _currentUid;
     final db = await _getDatabase();
     if (db != null) {
       try {
         final sqliteNotes = await getAllNotesSqlite();
         if (sqliteNotes.isNotEmpty) {
-          return sqliteNotes;
+          return _applyPendingNoteQueueOverlay(sqliteNotes, uid: uid);
         }
       } catch (e) {
         debugPrint('ProfileRepository getAllNotes SQLite warning: $e');
       }
     }
 
-    // Soporte Web / fallback sin SQLite: consultar Firestore y SharedPreferences
+    // Soporte Web / fallback sin SQLite: consultar Firestore, reconciliar cola pendiente e hidratar caché local
     try {
       final cloudNotes = await _firestore.getNotes();
-      if (cloudNotes.isNotEmpty) return cloudNotes;
+      if (cloudNotes.isNotEmpty) {
+        final reconciled = await _applyPendingNoteQueueOverlay(
+          cloudNotes,
+          uid: uid,
+        );
+        await _hydrateNotesWebCache(reconciled, uid: uid);
+        return reconciled;
+      }
     } catch (e) {
       debugPrint('ProfileRepository getAllNotes cloud warning: $e');
     }
 
-    final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
       final webNotes = await getAllNotesWeb(
         uid: uid,
         includeLegacyGlobalFallback: true,
       );
-      if (webNotes.isNotEmpty) return webNotes;
+      if (webNotes.isNotEmpty) {
+        return _applyPendingNoteQueueOverlay(webNotes, uid: uid);
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -1936,7 +2065,7 @@ class ProfileRepository {
         .map((s) => UserNote.fromMap(jsonDecode(s) as Map<String, dynamic>))
         .toList();
     localNotes.sort((a, b) => b.fechaModificacion.compareTo(a.fechaModificacion));
-    return localNotes;
+    return _applyPendingNoteQueueOverlay(localNotes, uid: uid);
   }
 
   // ==================== EXPORTACIÓN / IMPORTACIÓN JSON ====================
