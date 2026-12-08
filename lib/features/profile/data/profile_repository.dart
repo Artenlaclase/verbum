@@ -726,26 +726,46 @@ class ProfileRepository {
 
   // ==================== SUBRAYADOS Y NOTAS (REQUIERE SESIÓN) ====================
 
+  /// Cuenta las anotaciones locales (notas + subrayados) deduplicando por identidad
+  /// estable (`remote_id` / `canonical_key`) entre SQLite y `SharedPreferences` por UID
+  /// para evitar falsos positivos de límite por duplicados locales.
   Future<int> _countLocalAnnotations() async {
-    int sqliteCount = 0;
+    final noteKeys = <String>{};
+    final highlightKeys = <String>{};
+
     final db = await _getDatabase();
     if (db != null) {
       try {
-        final notesCount = Sqflite.firstIntValue(
-              await db.rawQuery('SELECT COUNT(*) FROM notas'),
-            ) ??
-            0;
-        final hlCount = Sqflite.firstIntValue(
-              await db.rawQuery('SELECT COUNT(*) FROM subrayados'),
-            ) ??
-            0;
-        sqliteCount = notesCount + hlCount;
+        final noteRows = await db.query(
+          'notas',
+          columns: ['id', 'remote_id'],
+        );
+        for (final row in noteRows) {
+          final remote = (row['remote_id'] as String?)?.trim();
+          final key = (remote != null && remote.isNotEmpty)
+              ? 'r:$remote'
+              : 'id:${row['id']}';
+          noteKeys.add(key);
+        }
+        final hlRows = await db.query(
+          'subrayados',
+          columns: ['id', 'remote_id', 'canonical_key', 'versiculo_id'],
+        );
+        for (final row in hlRows) {
+          final canonical = (row['canonical_key'] as String?)?.trim();
+          final remote = (row['remote_id'] as String?)?.trim();
+          final key = (canonical != null && canonical.isNotEmpty)
+              ? 'c:$canonical'
+              : ((remote != null && remote.isNotEmpty)
+                  ? 'r:$remote'
+                  : 'v:${row['versiculo_id'] ?? row['id']}');
+          highlightKeys.add(key);
+        }
       } catch (e) {
         debugPrint('ProfileRepository _countLocalAnnotations SQLite warning: $e');
       }
     }
 
-    int prefsCount = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
       final uid = _currentUid;
@@ -754,17 +774,40 @@ class ProfileRepository {
               prefs.getStringList('verbum_notes') ??
               const <String>[])
           : (prefs.getStringList('verbum_notes') ?? const <String>[]);
+      for (int i = 0; i < notesList.length; i++) {
+        try {
+          final m = jsonDecode(notesList[i]) as Map<String, dynamic>;
+          final remote = (m['remote_id'] as String?)?.trim();
+          final key = (remote != null && remote.isNotEmpty)
+              ? 'r:$remote'
+              : 'p:${m['id'] ?? i}';
+          noteKeys.add(key);
+        } catch (_) {}
+      }
+
       final hlList = (uid != null && uid.isNotEmpty)
           ? (prefs.getStringList(highlightsPrefsKeyForUid(uid)) ??
               prefs.getStringList('verbum_highlights') ??
               const <String>[])
           : (prefs.getStringList('verbum_highlights') ?? const <String>[]);
-      prefsCount = notesList.length + hlList.length;
+      for (int i = 0; i < hlList.length; i++) {
+        try {
+          final m = jsonDecode(hlList[i]) as Map<String, dynamic>;
+          final canonical = (m['canonical_key'] as String?)?.trim();
+          final remote = (m['remote_id'] as String?)?.trim();
+          final key = (canonical != null && canonical.isNotEmpty)
+              ? 'c:$canonical'
+              : ((remote != null && remote.isNotEmpty)
+                  ? 'r:$remote'
+                  : 'v:${m['versiculo_id'] ?? i}');
+          highlightKeys.add(key);
+        } catch (_) {}
+      }
     } catch (e) {
       debugPrint('ProfileRepository _countLocalAnnotations prefs warning: $e');
     }
 
-    return sqliteCount > prefsCount ? sqliteCount : prefsCount;
+    return noteKeys.length + highlightKeys.length;
   }
 
   Future<void> _enforceAnnotationLimit() async {
@@ -1649,25 +1692,19 @@ class ProfileRepository {
       return remoteId;
     }
 
-    if (identity != null) {
-      unawaited(
-        _firestore
-            .addNote(
-              noteModel.toExtendedMap(),
-              identity: identity,
-            )
-            .catchError((Object e) {
-          debugPrint('ProfileRepository addNote Firestore warning: $e');
-          return remoteId;
-        }),
-      );
-    } else {
-      unawaited(
-        _firestore.addNote(noteMap).catchError((Object e) {
-          debugPrint('ProfileRepository addNote Firestore warning: $e');
-          return remoteId;
-        }),
-      );
+    // Registrar durablemente en SyncQueueService (write-ahead) ANTES de confirmar al usuario
+    // y sincronizar en background por la cola serializada con control de revisiones.
+    try {
+      if (identity != null) {
+        await _firestore.enqueueAndSyncNoteUpsert(
+          noteModel.toExtendedMap(),
+          identity: identity,
+        );
+      } else {
+        await _firestore.enqueueAndSyncNoteUpsert(noteMap);
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository addNote Firestore queue warning: $e');
     }
     return remoteId;
   }
@@ -1782,18 +1819,16 @@ class ProfileRepository {
       await updateNoteWeb(remoteId: remoteId, contenido: contenido, uid: uid);
     }
 
-    unawaited(
-      _firestore
-          .updateNote(
-            remoteId: remoteId,
-            identity: identity,
-            contenido: contenido,
-          )
-          .catchError((Object e) {
-        debugPrint('ProfileRepository updateNote Firestore warning: $e');
-        return false;
-      }),
-    );
+    // Registrar durablemente la edición en SyncQueueService (write-ahead) antes de confirmar
+    try {
+      await _firestore.enqueueAndSyncNoteUpdate(
+        remoteId: remoteId,
+        identity: identity,
+        contenido: contenido,
+      );
+    } catch (e) {
+      debugPrint('ProfileRepository updateNote Firestore queue warning: $e');
+    }
   }
 
   /// Elimina una nota en SQLite por su `remote_id` estable sin tocar otras notas

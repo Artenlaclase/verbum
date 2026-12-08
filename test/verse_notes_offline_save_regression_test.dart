@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,6 +24,8 @@ import 'package:verbum/features/bible/presentation/widgets/verse_notes_sheet.dar
 import 'package:verbum/features/profile/data/profile_repository.dart';
 import 'package:verbum/features/profile/models/user_annotation.dart';
 import 'package:verbum/features/profile/models/user_profile.dart';
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _SingleChapterFakeBibleRepo extends BibleRepository {
   final BibleBook book;
@@ -369,6 +372,288 @@ void main() {
       );
       expect(saveButton.onPressed, isNotNull);
       expect(find.textContaining('límite de Camino Abierto'), findsOneWidget);
+    });
+  });
+
+  group('Regresión 2.8.4D.9D - Registro durable write-ahead, cierre inmediato, reinicio y deduplicación', () {
+    test('addNote y updateNote registran durablemente antes de confirmar; cierre antes del timeout (10s) + reconexión en demo-verbum sincroniza sin pérdida ni duplicados', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final queue = SyncQueueService.instance;
+        final uid = 'test_9d_close_${DateTime.now().millisecondsSinceEpoch}';
+        final neverResponds = Completer<void>();
+
+        // Timeout largo (10s) con remoto que nunca responde: si dependiera del catch,
+        // cerrar inmediatamente perdería la operación.
+        final hangingSync = FirestoreSyncService.forTesting(
+          uidProvider: () => uid,
+          docWriter: (_, _, _, _) => neverResponds.future,
+          queue: queue,
+          timeoutOverride: const Duration(seconds: 10),
+        );
+
+        final repo = ProfileRepository(
+          dbHelper: _WebLikeDatabaseHelper(),
+          isAuthenticatedOverride: true,
+          uidOverride: uid,
+          firestoreSyncService: hangingSync,
+          entitlementProvider: () async => UserEntitlement.caminoAbierto(),
+        );
+
+        final sal23v4 = VerseIdentity(
+          editionCode: 'RVR09',
+          libroId: 19,
+          capitulo: 23,
+          versiculo: 4,
+        );
+
+        // 1. Guardar y editar de inmediato (cierre antes del timeout de 10s)
+        final remoteId = await repo.addNote(
+          sal23v4.legacyNumericId,
+          'Nota inicial antes de cierre inmediato',
+          identity: sal23v4,
+        );
+        await repo.updateNote(
+          remoteId: remoteId,
+          identity: sal23v4,
+          contenido: 'Nota editada antes de cierre inmediato',
+        );
+
+        // A 0 ms (sin esperar el timeout de 10s): YA debe estar durable en SyncQueueService
+        final immediatelyQueued = await queue.loadQueue(uid: uid);
+        expect(immediatelyQueued.length, equals(1));
+        expect(immediatelyQueued.first.entityId, equals(remoteId));
+        expect(immediatelyQueued.first.revision, equals(2));
+        expect(
+          immediatelyQueued.first.payload['contenido'],
+          equals('Nota editada antes de cierre inmediato'),
+        );
+
+        // Liberar el flush colgado de la "sesión anterior" para simular reinicio limpio de proceso
+        neverResponds.completeError(const SocketException('App closed before timeout'));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        // 2. Reinicio + reconexión real en demo-verbum (si está activo en 8085)
+        final httpClient = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 2);
+        bool emulatorReachable = false;
+        try {
+          final req =
+              await httpClient.getUrl(Uri.parse('http://127.0.0.1:8085/'));
+          final res = await req.close();
+          await res.drain<void>();
+          emulatorReachable = res.statusCode == 200;
+        } catch (_) {
+          emulatorReachable = false;
+        }
+
+        const baseUrl =
+            'http://127.0.0.1:8085/v1/projects/demo-verbum/databases/(default)/documents';
+        final writtenLocalFallback = <String, Map<String, dynamic>>{};
+
+        try {
+          final restartedSync = FirestoreSyncService.forTesting(
+            uidProvider: () => uid,
+            docWriter: (reqUid, col, docId, payload) async {
+              if (!emulatorReachable) {
+                writtenLocalFallback['$reqUid/$col/$docId'] = payload;
+                return;
+              }
+              final uri = Uri.parse('$baseUrl/users/$reqUid/$col/$docId');
+              final req = await httpClient.patchUrl(uri);
+              req.headers.set('Authorization', 'Bearer owner');
+              req.headers.contentType = ContentType.json;
+              final fields = <String, dynamic>{};
+              payload.forEach((k, v) {
+                if (v is int) {
+                  fields[k] = {'integerValue': v.toString()};
+                } else if (v != null) {
+                  fields[k] = {'stringValue': v.toString()};
+                }
+              });
+              req.write(jsonEncode({'fields': fields}));
+              final res = await req.close();
+              await res.drain<void>();
+              if (res.statusCode < 200 || res.statusCode >= 300) {
+                throw HttpException('Emulator write ${res.statusCode}');
+              }
+            },
+            queue: queue,
+          );
+
+          final synced = await restartedSync.flushPendingOperations();
+          expect(synced, equals(1));
+          expect(await queue.loadQueue(uid: uid), isEmpty);
+
+          if (emulatorReachable) {
+            final uri = Uri.parse('$baseUrl/users/$uid/notes/$remoteId');
+            final req = await httpClient.getUrl(uri);
+            req.headers.set('Authorization', 'Bearer owner');
+            final res = await req.close();
+            final body = await utf8.decodeStream(res);
+            expect(res.statusCode, equals(200));
+            final decoded = jsonDecode(body) as Map<String, dynamic>;
+            final fields = decoded['fields'] as Map<String, dynamic>;
+            expect(
+              (fields['contenido'] as Map<String, dynamic>)['stringValue'],
+              equals('Nota editada antes de cierre inmediato'),
+            );
+          } else {
+            expect(
+              writtenLocalFallback['$uid/notes/$remoteId']?['contenido'],
+              equals('Nota editada antes de cierre inmediato'),
+            );
+          }
+        } finally {
+          if (emulatorReachable) {
+            try {
+              final uri = Uri.parse('$baseUrl/users/$uid/notes/$remoteId');
+              final req = await httpClient.deleteUrl(uri);
+              req.headers.set('Authorization', 'Bearer owner');
+              final res = await req.close();
+              await res.drain<void>();
+            } catch (_) {}
+          }
+          await queue.clear(uid: uid);
+          httpClient.close(force: true);
+        }
+      }, _RealHttpOverrides());
+    });
+
+    test('Edición concurrente durante flush en background no se pierde ni sufre sobrescritura tardía', () async {
+      const uid = 'uid_9d_concurrent_bg';
+      final queue = SyncQueueService.instance;
+      final firstWriteStarted = Completer<void>();
+      final firstWriteGate = Completer<void>();
+      final writtenVersions = <String>[];
+
+      final sync = FirestoreSyncService.forTesting(
+        uidProvider: () => uid,
+        docWriter: (_, _, _, payload) async {
+          final text = payload['contenido'] as String? ?? '';
+          writtenVersions.add(text);
+          if (!firstWriteStarted.isCompleted) {
+            firstWriteStarted.complete();
+            await firstWriteGate.future;
+          }
+        },
+        queue: queue,
+      );
+
+      final repo = ProfileRepository(
+        dbHelper: _WebLikeDatabaseHelper(),
+        isAuthenticatedOverride: true,
+        uidOverride: uid,
+        firestoreSyncService: sync,
+        entitlementProvider: () async => UserEntitlement.caminoAbierto(),
+      );
+
+      final sal23v4 = VerseIdentity(
+        editionCode: 'RVR09',
+        libroId: 19,
+        capitulo: 23,
+        versiculo: 4,
+      );
+
+      // 1. addNote encola rev 1 y dispara flush en background
+      final remoteId = await repo.addNote(
+        sal23v4.legacyNumericId,
+        'Versión 1',
+        identity: sal23v4,
+      );
+
+      await firstWriteStarted.future.timeout(const Duration(seconds: 2));
+
+      // 2. Mientras rev 1 está en vuelo, llega updateNote -> rev 2 en SyncQueueService
+      await repo.updateNote(
+        remoteId: remoteId,
+        identity: sal23v4,
+        contenido: 'Versión 2 reciente',
+      );
+
+      // Liberar rev 1
+      firstWriteGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // rev 2 debe haber sobrevivido en cola y sincronizarse en el siguiente flush
+      final remaining = await queue.loadQueue(uid: uid);
+      expect(remaining.length, equals(1));
+      expect(remaining.first.revision, equals(2));
+      expect(remaining.first.payload['contenido'], equals('Versión 2 reciente'));
+
+      final secondFlush = await sync.flushPendingOperations();
+      expect(secondFlush, equals(1));
+      expect(await queue.loadQueue(uid: uid), isEmpty);
+      expect(writtenVersions, equals(['Versión 1', 'Versión 2 reciente']));
+    });
+
+    test('_countLocalAnnotations deduplica entradas repetidas y aplica el límite gratuito exacto (10)', () async {
+      const uid = 'uid_9d_dedup_limit';
+      final queue = SyncQueueService.instance;
+      final sal23v4 = VerseIdentity(
+        editionCode: 'RVR09',
+        libroId: 19,
+        capitulo: 23,
+        versiculo: 4,
+      );
+
+      // Pre-poblar 9 notas únicas (con 3 copias duplicadas del mismo remote_id = 12 entradas crudas)
+      final rawNotes = <String>[
+        for (int i = 1; i <= 9; i++)
+          jsonEncode({
+            'remote_id': 'note_unique_$i',
+            'canonical_key': sal23v4.canonicalKey,
+            'versiculo_id': sal23v4.legacyNumericId,
+            'contenido': 'Nota $i',
+            'fecha_creacion': '2026-04-20T10:0$i:00.000Z',
+            'fecha_modificacion': '2026-04-20T10:0$i:00.000Z',
+          }),
+        // 3 duplicados del mismo remote_id que NO deben inflar el conteo
+        for (int d = 0; d < 3; d++)
+          jsonEncode({
+            'remote_id': 'note_unique_1',
+            'canonical_key': sal23v4.canonicalKey,
+            'versiculo_id': sal23v4.legacyNumericId,
+            'contenido': 'Nota 1 duplicada',
+            'fecha_creacion': '2026-04-20T10:01:00.000Z',
+            'fecha_modificacion': '2026-04-20T10:01:00.000Z',
+          }),
+      ];
+
+      SharedPreferences.setMockInitialValues({
+        ProfileRepository.notesPrefsKeyForUid(uid): rawNotes,
+      });
+
+      final sync = FirestoreSyncService.forTesting(
+        uidProvider: () => uid,
+        docWriter: (_, _, _, _) async {},
+        queue: queue,
+      );
+
+      final repo = ProfileRepository(
+        dbHelper: _WebLikeDatabaseHelper(),
+        isAuthenticatedOverride: true,
+        uidOverride: uid,
+        firestoreSyncService: sync,
+        entitlementProvider: () async => UserEntitlement.caminoAbierto(),
+      );
+
+      // 10ª anotación única debe permitirse (9 únicas < 10)
+      final id10 = await repo.addNote(
+        sal23v4.legacyNumericId,
+        'Décima anotación legítima',
+        identity: sal23v4,
+      );
+      expect(id10, isNotEmpty);
+
+      // 11ª anotación debe rechazarse con PlanLimitExceededException
+      await expectLater(
+        repo.addNote(
+          sal23v4.legacyNumericId,
+          'Undécima excede límite',
+          identity: sal23v4,
+        ),
+        throwsA(isA<PlanLimitExceededException>()),
+      );
     });
   });
 }

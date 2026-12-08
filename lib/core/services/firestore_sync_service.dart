@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
@@ -1020,6 +1021,122 @@ class FirestoreSyncService {
   }
 
   // ==================== NOTAS ====================
+
+  /// Registra durablemente una nota en `SyncQueueService` (write-ahead) **antes**
+  /// de confirmar el guardado al usuario y dispara el envío en background por la
+  /// cola serializada con control de revisiones (R1/R4/R5).
+  ///
+  /// Garantiza que cerrar la app antes del timeout remoto nunca pierda la
+  /// sincronización, evitando escrituras paralelas tardías fuera de orden.
+  Future<String> enqueueAndSyncNoteUpsert(
+    Map<String, dynamic> noteMap, {
+    VerseIdentity? identity,
+  }) async {
+    if (!_hasUser) return '';
+
+    final resolvedIdentity = _extractWriteIdentity(noteMap, identity);
+    if (_isAmbiguousWithoutIdentity(noteMap, resolvedIdentity)) {
+      debugPrint(
+        'FirestoreSyncService enqueueAndSyncNoteUpsert bloqueado: ID legado ambiguo (${noteMap['versiculo_id']}) sin VerseIdentity.',
+      );
+      return '';
+    }
+
+    final versiculoId =
+        noteMap['versiculo_id'] ?? resolvedIdentity?.legacyNumericId;
+    final createdAt = (noteMap['fecha_creacion'] as String?) ??
+        DateTime.now().toIso8601String();
+    final rawRemoteId = noteMap['remote_id'] as String?;
+    final docId = (rawRemoteId != null && rawRemoteId.trim().isNotEmpty)
+        ? rawRemoteId.trim()
+        : IdGenerator.deterministicId(
+            'note',
+            '${resolvedIdentity?.canonicalKey ?? versiculoId}|${noteMap['contenido'] ?? ''}|$createdAt',
+          );
+
+    final payload = <String, dynamic>{
+      ...noteMap,
+      'versiculo_id': ?versiculoId,
+      if (resolvedIdentity != null) ...{
+        'canonical_key': resolvedIdentity.canonicalKey,
+        'edition_code': resolvedIdentity.editionCode,
+        'schema_version': resolvedIdentity.schemaVersion,
+        'libro_id': resolvedIdentity.libroId,
+        'capitulo': resolvedIdentity.capitulo,
+        'versiculo': resolvedIdentity.versiculo,
+      },
+      'uid': _uid,
+      'remote_id': docId,
+      'fecha_creacion': createdAt,
+      'fecha_modificacion': (noteMap['fecha_modificacion'] as String?) ??
+          DateTime.now().toIso8601String(),
+    };
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'note',
+      entityId: docId,
+      canonicalKey: resolvedIdentity?.canonicalKey,
+      operation: 'upsert',
+      payload: payload,
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: false).catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncNoteUpsert flush: $e');
+        return 0;
+      }),
+    );
+    return docId;
+  }
+
+  /// Registra durablemente la edición de una nota en `SyncQueueService` (write-ahead)
+  /// antes de confirmar al usuario y sincroniza por la cola serializada con control
+  /// de revisiones para impedir pérdida de ediciones recientes o escrituras tardías.
+  Future<bool> enqueueAndSyncNoteUpdate({
+    required String remoteId,
+    required VerseIdentity identity,
+    required String contenido,
+    DateTime? fechaCreacion,
+  }) async {
+    if (!_hasUser) return false;
+    final cleanId = remoteId.trim();
+    if (cleanId.isEmpty) return false;
+
+    final nowIso = DateTime.now().toIso8601String();
+    final payload = <String, dynamic>{
+      'uid': _uid,
+      'remote_id': cleanId,
+      'versiculo_id': identity.legacyNumericId,
+      'canonical_key': identity.canonicalKey,
+      'edition_code': identity.editionCode,
+      'schema_version': identity.schemaVersion,
+      'libro_id': identity.libroId,
+      'capitulo': identity.capitulo,
+      'versiculo': identity.versiculo,
+      'contenido': contenido,
+      if (fechaCreacion != null)
+        'fecha_creacion': fechaCreacion.toIso8601String(),
+      'fecha_modificacion': nowIso,
+    };
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'note',
+      entityId: cleanId,
+      canonicalKey: identity.canonicalKey,
+      operation: 'upsert',
+      payload: payload,
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: false).catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncNoteUpdate flush: $e');
+        return 0;
+      }),
+    );
+    return true;
+  }
 
   /// Guarda una nota en `users/{uid}/notes` utilizando identidad canónica.
   /// - Genera un ID remoto único y estable ante reintentos (conserva `remote_id` si existe
