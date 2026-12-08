@@ -36,6 +36,8 @@ class ProfileRepository {
   final bool? _isAuthenticatedOverride;
   final String? _uidOverride;
   final FirestoreSyncService? _firestoreOverride;
+  final Future<UserEntitlement> Function()? _entitlementProviderOverride;
+  final Duration _entitlementTimeout;
 
   ProfileRepository({
     DatabaseHelper? dbHelper,
@@ -44,12 +46,16 @@ class ProfileRepository {
     bool? isAuthenticatedOverride,
     String? uidOverride,
     FirestoreSyncService? firestoreSyncService,
+    Future<UserEntitlement> Function()? entitlementProvider,
+    Duration entitlementTimeout = const Duration(seconds: 2),
   })  : _dbHelper = dbHelper ?? DatabaseHelper.instance,
         _databaseOverride = databaseOverride,
         _legacyResolver = legacyResolver,
         _isAuthenticatedOverride = isAuthenticatedOverride,
         _uidOverride = uidOverride,
-        _firestoreOverride = firestoreSyncService;
+        _firestoreOverride = firestoreSyncService,
+        _entitlementProviderOverride = entitlementProvider,
+        _entitlementTimeout = entitlementTimeout;
 
   bool get _isAuthenticated =>
       _isAuthenticatedOverride ?? AuthService.instance.isSignedIn;
@@ -720,12 +726,62 @@ class ProfileRepository {
 
   // ==================== SUBRAYADOS Y NOTAS (REQUIERE SESIÓN) ====================
 
+  Future<int> _countLocalAnnotations() async {
+    int sqliteCount = 0;
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        final notesCount = Sqflite.firstIntValue(
+              await db.rawQuery('SELECT COUNT(*) FROM notas'),
+            ) ??
+            0;
+        final hlCount = Sqflite.firstIntValue(
+              await db.rawQuery('SELECT COUNT(*) FROM subrayados'),
+            ) ??
+            0;
+        sqliteCount = notesCount + hlCount;
+      } catch (e) {
+        debugPrint('ProfileRepository _countLocalAnnotations SQLite warning: $e');
+      }
+    }
+
+    int prefsCount = 0;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = _currentUid;
+      final notesList = (uid != null && uid.isNotEmpty)
+          ? (prefs.getStringList(notesPrefsKeyForUid(uid)) ??
+              prefs.getStringList('verbum_notes') ??
+              const <String>[])
+          : (prefs.getStringList('verbum_notes') ?? const <String>[]);
+      final hlList = (uid != null && uid.isNotEmpty)
+          ? (prefs.getStringList(highlightsPrefsKeyForUid(uid)) ??
+              prefs.getStringList('verbum_highlights') ??
+              const <String>[])
+          : (prefs.getStringList('verbum_highlights') ?? const <String>[]);
+      prefsCount = notesList.length + hlList.length;
+    } catch (e) {
+      debugPrint('ProfileRepository _countLocalAnnotations prefs warning: $e');
+    }
+
+    return sqliteCount > prefsCount ? sqliteCount : prefsCount;
+  }
+
   Future<void> _enforceAnnotationLimit() async {
-    final entitlement = await EntitlementService.instance.getCurrentEntitlement();
+    UserEntitlement entitlement = UserEntitlement.caminoAbierto();
+    try {
+      final loader = _entitlementProviderOverride ??
+          EntitlementService.instance.getCurrentEntitlement;
+      entitlement = await loader().timeout(_entitlementTimeout);
+    } catch (e) {
+      // Fail-closed: si Firestore/entitlement no responde a tiempo, aplicar límite gratuito
+      // sin bloquear indefinidamente la persistencia local offline.
+      debugPrint('ProfileRepository _enforceAnnotationLimit fail-closed: $e');
+      entitlement = UserEntitlement.caminoAbierto();
+    }
     if (entitlement.isCustodio) return;
 
-    final stats = await getReadingStats();
-    final current = (stats['anotaciones'] as int?) ?? 0;
+    final current = await _countLocalAnnotations();
     if (current >= VerbumPlanLimits.maxFreeAnnotations) {
       throw const PlanLimitExceededException(
         feature: 'notas y subrayados',
@@ -1595,13 +1651,23 @@ class ProfileRepository {
 
     if (identity != null) {
       unawaited(
-        _firestore.addNote(
-          noteModel.toExtendedMap(),
-          identity: identity,
-        ),
+        _firestore
+            .addNote(
+              noteModel.toExtendedMap(),
+              identity: identity,
+            )
+            .catchError((Object e) {
+          debugPrint('ProfileRepository addNote Firestore warning: $e');
+          return remoteId;
+        }),
       );
     } else {
-      unawaited(_firestore.addNote(noteMap));
+      unawaited(
+        _firestore.addNote(noteMap).catchError((Object e) {
+          debugPrint('ProfileRepository addNote Firestore warning: $e');
+          return remoteId;
+        }),
+      );
     }
     return remoteId;
   }
@@ -1716,10 +1782,17 @@ class ProfileRepository {
       await updateNoteWeb(remoteId: remoteId, contenido: contenido, uid: uid);
     }
 
-    await _firestore.updateNote(
-      remoteId: remoteId,
-      identity: identity,
-      contenido: contenido,
+    unawaited(
+      _firestore
+          .updateNote(
+            remoteId: remoteId,
+            identity: identity,
+            contenido: contenido,
+          )
+          .catchError((Object e) {
+        debugPrint('ProfileRepository updateNote Firestore warning: $e');
+        return false;
+      }),
     );
   }
 

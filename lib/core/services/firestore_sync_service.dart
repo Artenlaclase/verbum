@@ -48,7 +48,8 @@ class FirestoreSyncService {
         _docWriterOverride = null,
         _collectionReaderOverride = null,
         _docDeleterOverride = null,
-        _queueOverride = null;
+        _queueOverride = null,
+        _timeoutOverride = null;
 
   @visibleForTesting
   FirestoreSyncService.forTesting({
@@ -58,12 +59,14 @@ class FirestoreSyncService {
     FirestoreCollectionReader? collectionReader,
     FirestoreDocDeleter? docDeleter,
     SyncQueueService? queue,
+    Duration? timeoutOverride,
   })  : _uidOverride = uidProvider,
         _legacyResolver = legacyResolver,
         _docWriterOverride = docWriter,
         _collectionReaderOverride = collectionReader,
         _docDeleterOverride = docDeleter,
-        _queueOverride = queue;
+        _queueOverride = queue,
+        _timeoutOverride = timeoutOverride;
 
   FirebaseFirestore get _db => FirebaseFirestore.instance;
   SyncQueueService get _queue => _queueOverride ?? SyncQueueService.instance;
@@ -74,11 +77,13 @@ class FirestoreSyncService {
   final FirestoreCollectionReader? _collectionReaderOverride;
   final FirestoreDocDeleter? _docDeleterOverride;
   final SyncQueueService? _queueOverride;
+  final Duration? _timeoutOverride;
   final Set<String> _inFlightFlushUids = <String>{};
   final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
   final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
 
   static const Duration _timeout = Duration(seconds: 10);
+  Duration get _effectiveTimeout => _timeoutOverride ?? _timeout;
   static const String _deletedPassagesPrefix = 'verbum_deleted_passages_v2_';
   static const String _legacyDeletedPassagesPrefix = 'verbum_deleted_passages_';
 
@@ -105,14 +110,15 @@ class FirestoreSyncService {
   ) async {
     final uid = _uid!;
     if (_docWriterOverride != null) {
-      await _docWriterOverride(uid, collection, docId, payload);
+      await _docWriterOverride(uid, collection, docId, payload)
+          .timeout(_effectiveTimeout);
       return;
     }
     await _userDoc()
         .collection(collection)
         .doc(docId)
         .set(payload, SetOptions(merge: true))
-        .timeout(_timeout);
+        .timeout(_effectiveTimeout);
   }
 
   Future<void> _deleteCollectionDoc(

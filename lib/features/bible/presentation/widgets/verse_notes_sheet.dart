@@ -242,65 +242,90 @@ class VerseNotesSheet extends ConsumerWidget {
 
     await showDialog<void>(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: Text(isEdit ? 'Editar nota en $referenceLabel' : 'Nota en $referenceLabel'),
-        content: TextField(
-          controller: controller,
-          maxLines: 4,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Escribe tu reflexión o apunte personal...',
-            border: OutlineInputBorder(),
+      builder: (dCtx) {
+        bool isSaving = false;
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: Text(
+              isEdit
+                  ? 'Editar nota en $referenceLabel'
+                  : 'Nota en $referenceLabel',
+            ),
+            content: TextField(
+              controller: controller,
+              enabled: !isSaving,
+              maxLines: 4,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Escribe tu reflexión o apunte personal...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(dCtx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final text = controller.text.trim();
+                        if (text.isEmpty) return;
+                        setDialogState(() => isSaving = true);
+                        final profileRepo = ref.read(profileRepositoryProvider);
+                        final identity = verse.identity;
+                        try {
+                          if (isEdit && existingNote.remoteId != null) {
+                            await profileRepo.updateNote(
+                              remoteId: existingNote.remoteId!,
+                              identity: identity,
+                              contenido: text,
+                            );
+                          } else {
+                            await profileRepo.addNote(
+                              verse.id,
+                              text,
+                              identity: identity,
+                            );
+                          }
+                          ref.invalidate(notesForVerseProvider(identity));
+                          ref.invalidate(allNotesProvider);
+                          ref.invalidate(readingStatsProvider);
+                          if (dCtx.mounted) Navigator.pop(dCtx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  isEdit ? 'Nota actualizada' : 'Nota guardada',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(e.toString())),
+                            );
+                          }
+                        } finally {
+                          if (dCtx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                        }
+                      },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(isEdit ? 'Guardar cambios' : 'Guardar Nota'),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dCtx),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final text = controller.text.trim();
-              if (text.isEmpty) return;
-              final profileRepo = ref.read(profileRepositoryProvider);
-              final identity = verse.identity;
-              try {
-                if (isEdit && existingNote.remoteId != null) {
-                  await profileRepo.updateNote(
-                    remoteId: existingNote.remoteId!,
-                    identity: identity,
-                    contenido: text,
-                  );
-                } else {
-                  await profileRepo.addNote(
-                    verse.id,
-                    text,
-                    identity: identity,
-                  );
-                }
-                ref.invalidate(notesForVerseProvider(identity));
-                ref.invalidate(allNotesProvider);
-                ref.invalidate(readingStatsProvider);
-                if (dCtx.mounted) Navigator.pop(dCtx);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(isEdit ? 'Nota actualizada' : 'Nota guardada'),
-                    ),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(e.toString())),
-                  );
-                }
-              }
-            },
-            child: Text(isEdit ? 'Guardar cambios' : 'Guardar Nota'),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
