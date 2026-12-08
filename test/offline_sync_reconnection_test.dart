@@ -86,25 +86,28 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(flushedUids, equals(['uid_a', 'uid_a']));
 
-      // Otro evento online mientras el flush sigue en curso NO lanza duplicado
+      // Otro evento online mientras el flush sigue en curso NO lanza duplicado en paralelo
       connCtrl.add(true);
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(flushedUids, equals(['uid_a', 'uid_a']));
 
+      // R8: al liberar el flush en curso, el evento online recibido durante el vuelo
+      // dispara automáticamente la resincronización pendiente (3er flush).
       slowFlushGate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(flushedUids, equals(['uid_a', 'uid_a', 'uid_a']));
 
       // 3. App resumed dentro de la ventana de cooldown NO crea bucle
       now = now.add(const Duration(seconds: 2));
       coordinator.notifyAppResumed();
       await Future<void>.delayed(const Duration(milliseconds: 40));
-      expect(flushedUids, equals(['uid_a', 'uid_a']));
+      expect(flushedUids, equals(['uid_a', 'uid_a', 'uid_a']));
 
       // 4. App resumed tras superar el cooldown sí vuelve a sincronizar
       now = now.add(const Duration(seconds: 6));
       coordinator.notifyAppResumed();
       await Future<void>.delayed(const Duration(milliseconds: 40));
-      expect(flushedUids, equals(['uid_a', 'uid_a', 'uid_a']));
+      expect(flushedUids, equals(['uid_a', 'uid_a', 'uid_a', 'uid_a']));
     });
 
     test('Respeta UID activo y cancela nuevas sincronizaciones al cerrar sesión o cambiar cuenta', () async {
@@ -220,9 +223,11 @@ void main() {
       final afterOfflineReads =
           await SyncQueueService.instance.loadQueue(uid: uid);
       expect(afterOfflineReads.length, equals(2));
-      // Gracias al cooldown, solo se imputó 1 intento (no 4)
+      // Gracias al cooldown y al corte temprano ante SocketException (R8),
+      // solo la primera operación consumió 1 reintento y la segunda quedó en 0.
+      expect(afterOfflineReads[0].retryCount, equals(1));
+      expect(afterOfflineReads[1].retryCount, equals(0));
       for (final op in afterOfflineReads) {
-        expect(op.retryCount, equals(1));
         expect(op.isDeadLetter, isFalse);
       }
 

@@ -178,8 +178,9 @@ void main() {
         }
       }
 
-      // Ejecutar maxRetries (5) ciclos mientras hay corte
-      for (int i = 0; i < SyncQueueService.maxRetries; i++) {
+      // Ejecutar maxRetries (5) ciclos mientras hay corte (corte temprano R8 agota note_transient)
+      // + 1 ciclo adicional para que note_permanent se ejecute una sola vez y pase a dead-letter.
+      for (int i = 0; i < SyncQueueService.maxRetries + 1; i++) {
         await queue.flush(executor, uid: uid);
       }
 

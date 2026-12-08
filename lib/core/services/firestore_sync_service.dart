@@ -80,6 +80,7 @@ class FirestoreSyncService {
   final SyncQueueService? _queueOverride;
   final Duration? _timeoutOverride;
   final Set<String> _inFlightFlushUids = <String>{};
+  final Set<String> _resyncRequestedUids = <String>{};
   final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
   final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
 
@@ -246,7 +247,12 @@ class FirestoreSyncService {
   }) async {
     if (!_hasUser) return 0;
     final activeUid = _uid!;
-    if (_inFlightFlushUids.contains(activeUid)) return 0;
+    if (_inFlightFlushUids.contains(activeUid)) {
+      if (!respectCooldown) {
+        _resyncRequestedUids.add(activeUid);
+      }
+      return 0;
+    }
 
     final pending = await _queue.loadQueue(uid: activeUid);
     final hasEligible = pending.any(
@@ -335,6 +341,14 @@ class FirestoreSyncService {
       }, uid: activeUid);
     } finally {
       _inFlightFlushUids.remove(activeUid);
+      if (_resyncRequestedUids.remove(activeUid) && _uid == activeUid) {
+        unawaited(
+          flushPendingOperations(respectCooldown: false).catchError((Object e) {
+            debugPrint('FirestoreSyncService deferred resync warning: $e');
+            return 0;
+          }),
+        );
+      }
     }
   }
 
@@ -350,7 +364,12 @@ class FirestoreSyncService {
   }) async {
     if (!_hasUser) return 0;
     final activeUid = _uid!;
-    if (_inFlightFlushUids.contains(activeUid)) return 0;
+    if (_inFlightFlushUids.contains(activeUid)) {
+      if (!respectCooldown) {
+        _resyncRequestedUids.add(activeUid);
+      }
+      return 0;
+    }
 
     final now = DateTime.now();
     if (respectCooldown) {

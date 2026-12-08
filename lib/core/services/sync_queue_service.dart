@@ -207,6 +207,20 @@ class SyncQueueService {
   static const int maxRetries = 5;
   static const int maxDeadLetterRecoveries = 2;
 
+  /// Determina si el error corresponde a una interrupción de transporte
+  /// (`TimeoutException` o `SocketException`) que debe cortar el ciclo de `flush`
+  /// actual para conservar el resto de operaciones sin consumir sus reintentos.
+  static bool isTransportInterruption(Object error) {
+    if (error is TimeoutException) return true;
+    final typeName = error.runtimeType.toString().toLowerCase();
+    if (typeName.contains('socketexception') ||
+        typeName.contains('timeoutexception')) {
+      return true;
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('socketexception') || msg.contains('timeoutexception');
+  }
+
   /// Clasifica un error de sincronización en transitorio o permanente.
   ///
   /// - Permanentes: validación/argumentos inválidos, denegación de reglas/permisos
@@ -618,6 +632,7 @@ class SyncQueueService {
         } catch (e) {
           lastError = e.toString();
           final category = classifyError(e);
+          final transportInterrupted = isTransportInterruption(e);
           await _runSerializedForUid(effectiveUid, () async {
             final current = await loadQueue(uid: effectiveUid);
             final idx = current.indexWhere(
@@ -642,6 +657,12 @@ class SyncQueueService {
               await _saveQueue(current, uid: effectiveUid);
             }
           });
+          // R8: ante TimeoutException o SocketException, interrumpir el ciclo actual
+          // conservando las operaciones restantes sin consumir sus reintentos ni
+          // retener el candado por N * timeout.
+          if (transportInterrupted) {
+            break;
+          }
         }
       }
 
