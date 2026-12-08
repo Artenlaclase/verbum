@@ -905,12 +905,16 @@ class ProfileRepository {
     if (entitlement.isCustodio) return;
 
     int current = await _countLocalAnnotations();
-    // Si la caché local aún está por debajo del límite (p. ej. sesión nueva con caché incompleta),
-    // consultar Firestore con timeout corto acotado sin bloquear si el servidor está caído.
+    // Si la caché local aún está por debajo del límite (p. ej. sesión nueva o subrayados en otros capítulos),
+    // consultar Firestore con timeout acotado (4s por defecto, o _entitlementTimeout si es menor en tests)
+    // sin bloquear indefinidamente si el servidor está caído.
     if (current < VerbumPlanLimits.maxFreeAnnotations) {
       try {
+        final cloudTimeout = _entitlementTimeout < const Duration(seconds: 2)
+            ? _entitlementTimeout
+            : const Duration(seconds: 4);
         final cloudCount = await _firestore.getAnnotationsCount(
-          timeout: _entitlementTimeout,
+          timeout: cloudTimeout,
         );
         if (cloudCount > current) {
           current = cloudCount;

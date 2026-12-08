@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +23,8 @@ import 'package:verbum/features/bible/presentation/widgets/verse_notes_sheet.dar
 import 'package:verbum/features/profile/data/profile_repository.dart';
 import 'package:verbum/features/profile/models/user_annotation.dart';
 import 'package:verbum/features/profile/models/user_profile.dart';
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _WebNullDbHelper implements DatabaseHelper {
   @override
@@ -424,6 +428,261 @@ void main() {
       expect(repo.deletedRemoteIds, equals(['note_keep_1']));
       expect(find.text('Nota 1'), findsNothing);
       expect(find.text('Nota 2'), findsOneWidget);
+    });
+  });
+
+  group('Regresión 2.8.4D.9J - Límite 10/10 en demo-verbum real y aviso inline en diálogo', () {
+    test('Rechaza anotación 11 en Firestore Emulator demo-verbum real con caché vacía y sin simular permisos', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final httpClient = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 2);
+        bool emulatorReachable = false;
+        try {
+          final req =
+              await httpClient.getUrl(Uri.parse('http://127.0.0.1:8085/'));
+          final res = await req.close();
+          await res.drain<void>();
+          emulatorReachable = res.statusCode == 200;
+        } catch (_) {
+          emulatorReachable = false;
+        }
+
+        if (!emulatorReachable) {
+          httpClient.close(force: true);
+          return;
+        }
+
+        final testUid = 'test_9j_lim_${DateTime.now().millisecondsSinceEpoch}';
+        const baseUrl =
+            'http://127.0.0.1:8085/v1/projects/demo-verbum/databases/(default)/documents';
+        final queue = SyncQueueService.instance;
+
+        Future<void> patchDoc(
+          String col,
+          String docId,
+          Map<String, dynamic> fields,
+        ) async {
+          final uri = Uri.parse('$baseUrl/users/$testUid/$col/$docId');
+          final req = await httpClient.patchUrl(uri);
+          req.headers.set('Authorization', 'Bearer owner');
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode({'fields': fields}));
+          final res = await req.close();
+          await res.drain<void>();
+        }
+
+        Future<List<Map<String, dynamic>>> readCol(String col) async {
+          final uri = Uri.parse('$baseUrl/users/$testUid/$col');
+          final req = await httpClient.getUrl(uri);
+          req.headers.set('Authorization', 'Bearer owner');
+          final res = await req.close();
+          final body = await utf8.decodeStream(res);
+          if (res.statusCode == 404) return const [];
+          final decoded = jsonDecode(body) as Map<String, dynamic>;
+          final docs = (decoded['documents'] as List<dynamic>?) ?? const [];
+          return docs.map((raw) {
+            final d = raw as Map<String, dynamic>;
+            final fields = (d['fields'] as Map<String, dynamic>?) ?? const {};
+            final out = <String, dynamic>{};
+            fields.forEach((k, v) {
+              final m = v as Map<String, dynamic>;
+              if (m.containsKey('stringValue')) {
+                out[k] = m['stringValue'];
+              } else if (m.containsKey('integerValue')) {
+                out[k] = int.tryParse(m['integerValue'].toString()) ?? 0;
+              }
+            });
+            return out;
+          }).toList();
+        }
+
+        Future<void> deleteDoc(String col, String docId) async {
+          try {
+            final uri = Uri.parse('$baseUrl/users/$testUid/$col/$docId');
+            final req = await httpClient.deleteUrl(uri);
+            req.headers.set('Authorization', 'Bearer owner');
+            final res = await req.close();
+            await res.drain<void>();
+          } catch (_) {}
+        }
+
+        try {
+          // Sembrar 8 notas + 2 subrayados = 10/10 reales en demo-verbum, sin entitlements/current
+          for (int i = 1; i <= 8; i++) {
+            await patchDoc('notes', 'note_9j_$i', {
+              'uid': {'stringValue': testUid},
+              'remote_id': {'stringValue': 'note_9j_$i'},
+              'canonical_key': {'stringValue': 'RVR09:19:23:4'},
+              'contenido': {'stringValue': 'Nota $i'},
+              'fecha_creacion': {'stringValue': '2026-12-08T12:00:0$i.000Z'},
+              'fecha_modificacion': {'stringValue': '2026-12-08T12:00:0$i.000Z'},
+            });
+          }
+          await patchDoc('highlights', 'hl_RVR09_19_23_4', {
+            'uid': {'stringValue': testUid},
+            'remote_id': {'stringValue': 'hl_RVR09_19_23_4'},
+            'canonical_key': {'stringValue': 'RVR09:19:23:4'},
+            'color': {'stringValue': '#A5D6A7'},
+          });
+          await patchDoc('highlights', 'hl_RVR09_20_1_1', {
+            'uid': {'stringValue': testUid},
+            'remote_id': {'stringValue': 'hl_RVR09_20_1_1'},
+            'canonical_key': {'stringValue': 'RVR09:20:1:1'},
+            'color': {'stringValue': '#FFF59D'},
+          });
+
+          // Leer entitlement real desde demo-verbum (0 docs -> resolveAuthority fail-closed Camino Abierto)
+          final entDocs = await readCol('entitlements');
+          final realEntitlement = EntitlementService.resolveAuthority(
+            documentEntitlement: entDocs.isEmpty
+                ? null
+                : UserEntitlement.fromMap(entDocs.first),
+          );
+          expect(realEntitlement.isCustodio, isFalse);
+
+          final sync = FirestoreSyncService.forTesting(
+            uidProvider: () => testUid,
+            collectionReader: (_, col) => readCol(col),
+            docWriter: (_, col, docId, payload) async {
+              final f = <String, dynamic>{};
+              payload.forEach((k, v) {
+                if (v != null) f[k] = {'stringValue': v.toString()};
+              });
+              await patchDoc(col, docId, f);
+            },
+            queue: queue,
+          );
+
+          final repo = _WebProfileRepoForTest(
+            uidOverride: testUid,
+            firestoreSyncService: sync,
+            entitlementProvider: () async => realEntitlement,
+          );
+
+          final sal23v4 = VerseIdentity(
+            editionCode: 'RVR09',
+            libroId: 19,
+            capitulo: 23,
+            versiculo: 4,
+          );
+
+          // Anotación 11 DEBE ser rechazada con PlanLimitExceededException
+          await expectLater(
+            repo.addNote(
+              sal23v4.legacyNumericId,
+              'Anotación 11 prohibida',
+              identity: sal23v4,
+            ),
+            throwsA(isA<PlanLimitExceededException>()),
+          );
+
+          // Verificar en demo-verbum que siguen existiendo exactamente 8 notas y 0 operaciones en cola
+          expect((await readCol('notes')).length, equals(8));
+          expect(await queue.loadQueue(uid: testUid), isEmpty);
+        } finally {
+          for (int i = 1; i <= 8; i++) {
+            await deleteDoc('notes', 'note_9j_$i');
+          }
+          await deleteDoc('highlights', 'hl_RVR09_19_23_4');
+          await deleteDoc('highlights', 'hl_RVR09_20_1_1');
+          await queue.clear(uid: testUid);
+          httpClient.close(force: true);
+        }
+      }, _RealHttpOverrides());
+    });
+
+    testWidgets('VerseNotesSheet muestra el aviso de límite directamente DENTRO del AlertDialog y mantiene Guardar habilitado', (tester) async {
+      const uid = 'uid_9j_dialog_alert';
+      final queue = SyncQueueService.instance;
+      final sal23v4 = VerseIdentity(
+        editionCode: 'RVR09',
+        libroId: 19,
+        capitulo: 23,
+        versiculo: 4,
+      );
+      final verse = BibleVerse.withIdentity(
+        identity: sal23v4,
+        texto: 'Aunque ande en valle de sombra de muerte.',
+      );
+
+      final sync = FirestoreSyncService.forTesting(
+        uidProvider: () => uid,
+        collectionReader: (_, col) async {
+          if (col == 'notes') {
+            return [
+              for (int i = 1; i <= 8; i++)
+                {
+                  'uid': uid,
+                  'remote_id': 'n_$i',
+                  'canonical_key': sal23v4.canonicalKey,
+                  'contenido': 'Nota $i',
+                  'fecha_creacion': '2026-12-08T12:00:0$i.000Z',
+                  'fecha_modificacion': '2026-12-08T12:00:0$i.000Z',
+                },
+            ];
+          }
+          if (col == 'highlights') {
+            return [
+              {'uid': uid, 'remote_id': 'hl_1'},
+              {'uid': uid, 'remote_id': 'hl_2'},
+            ];
+          }
+          return const [];
+        },
+        queue: queue,
+      );
+
+      final repo = _WebProfileRepoForTest(
+        uidOverride: uid,
+        firestoreSyncService: sync,
+        entitlementProvider: () async => UserEntitlement.caminoAbierto(),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            profileRepositoryProvider.overrideWithValue(repo),
+            authStateProvider.overrideWithValue(const AsyncData(null)),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: VerseNotesSheet(
+                verse: verse,
+                referenceLabel: 'Sal 23:4',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Nueva'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'Nota 11 rechazada');
+      await tester.tap(find.text('Guardar Nota'));
+      await tester.pumpAndSettle();
+
+      // El diálogo sigue abierto, el aviso es visible DENTRO del AlertDialog y Guardar queda habilitado
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('límite de Camino Abierto'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byIcon(Icons.warning_amber_rounded),
+        ),
+        findsOneWidget,
+      );
+      final saveBtn = tester.widget<ElevatedButton>(
+        find.widgetWithText(ElevatedButton, 'Guardar Nota'),
+      );
+      expect(saveBtn.onPressed, isNotNull);
     });
   });
 }

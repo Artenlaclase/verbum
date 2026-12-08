@@ -285,6 +285,7 @@ class _VerseNotesSheetState extends ConsumerState<VerseNotesSheet> {
       context: context,
       builder: (dCtx) {
         bool isSaving = false;
+        String? errorMessage;
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) => AlertDialog(
             title: Text(
@@ -292,15 +293,61 @@ class _VerseNotesSheetState extends ConsumerState<VerseNotesSheet> {
                   ? 'Editar nota en $referenceLabel'
                   : 'Nota en $referenceLabel',
             ),
-            content: TextField(
-              controller: controller,
-              enabled: !isSaving,
-              maxLines: 4,
-              autofocus: true,
-              decoration: const InputDecoration(
-                hintText: 'Escribe tu reflexión o apunte personal...',
-                border: OutlineInputBorder(),
-              ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: controller,
+                  enabled: !isSaving,
+                  maxLines: 4,
+                  autofocus: true,
+                  onChanged: (_) {
+                    if (errorMessage != null) {
+                      setDialogState(() => errorMessage = null);
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    hintText: 'Escribe tu reflexión o apunte personal...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.redAccent,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            errorMessage!,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w600,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
             actions: [
               TextButton(
@@ -313,7 +360,10 @@ class _VerseNotesSheetState extends ConsumerState<VerseNotesSheet> {
                     : () async {
                         final text = controller.text.trim();
                         if (text.isEmpty) return;
-                        setDialogState(() => isSaving = true);
+                        setDialogState(() {
+                          isSaving = true;
+                          errorMessage = null;
+                        });
                         final profileRepo = ref.read(profileRepositoryProvider);
                         final identity = verse.identity;
                         try {
@@ -344,10 +394,8 @@ class _VerseNotesSheetState extends ConsumerState<VerseNotesSheet> {
                             );
                           }
                         } catch (e) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(e.toString())),
-                            );
+                          if (dCtx.mounted) {
+                            setDialogState(() => errorMessage = e.toString());
                           }
                         } finally {
                           if (dCtx.mounted) {

@@ -971,42 +971,118 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
     showDialog(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          title: Text('Nota en $fullRef'),
-          content: TextField(
-            controller: noteController,
-            maxLines: 4,
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'Escribe tu reflexión o apunte personal...',
-              border: OutlineInputBorder(),
+        bool isSaving = false;
+        String? errorMessage;
+        return StatefulBuilder(
+          builder: (_, setDialogState) => AlertDialog(
+            title: Text('Nota en $fullRef'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: noteController,
+                  enabled: !isSaving,
+                  maxLines: 4,
+                  autofocus: true,
+                  onChanged: (_) {
+                    if (errorMessage != null) {
+                      setDialogState(() => errorMessage = null);
+                    }
+                  },
+                  decoration: const InputDecoration(
+                    hintText: 'Escribe tu reflexión o apunte personal...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.redAccent,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            errorMessage!,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w600,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
             ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final text = noteController.text.trim();
+                        if (text.isEmpty) return;
+                        setDialogState(() {
+                          isSaving = true;
+                          errorMessage = null;
+                        });
+                        try {
+                          final profileRepo = ref.read(profileRepositoryProvider);
+                          await profileRepo.addNote(
+                            verse.id,
+                            text,
+                            identity: verse.identity,
+                          );
+                          ref.invalidate(notesForVerseProvider(verse.identity));
+                          ref.invalidate(allNotesProvider);
+                          ref.invalidate(readingStatsProvider);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Nota guardada')),
+                            );
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setDialogState(() => errorMessage = e.toString());
+                          }
+                        } finally {
+                          if (ctx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                        }
+                      },
+                child: isSaving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Guardar Nota'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: () async {
-                if (noteController.text.trim().isNotEmpty) {
-                  final profileRepo = ref.read(profileRepositoryProvider);
-                  await profileRepo.addNote(
-                    verse.id,
-                    noteController.text.trim(),
-                    identity: verse.identity,
-                  );
-                  ref.invalidate(notesForVerseProvider(verse.identity));
-                  ref.invalidate(allNotesProvider);
-                  ref.invalidate(readingStatsProvider);
-                }
-                if (ctx.mounted) Navigator.pop(ctx);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Nota guardada')),
-                  );
-                }
-              },
-              child: const Text('Guardar Nota'),
-            ),
-          ],
         );
       },
     );
