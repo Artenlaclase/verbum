@@ -1,0 +1,95 @@
+/**
+ * Puntos de entrada Firebase Cloud Functions v2 (Admin SDK) — Etapa 4.
+ *
+ * IMPORTANTE:
+ * - No desplegar a producción sin autorización explícita.
+ * - `FLOW_API_KEY` y `FLOW_SECRET_KEY` se inyectan solo por Secret Manager / entorno servidor.
+ * - El cliente Flutter jamás recibe secretos ni escribe `users/{uid}/entitlements/current`.
+ */
+
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { onRequest } from 'firebase-functions/v2/https';
+import { CollaborationBackendService } from './src/collaborationService.mjs';
+import { createFlowProvider, verifyFlowSignature } from './src/flowClient.mjs';
+
+initializeApp();
+
+const db = getFirestore();
+const flowProvider = createFlowProvider(process.env);
+const service = new CollaborationBackendService({ db, flowProvider });
+
+async function requireAuthenticatedUser(req) {
+  const authHeader = req.headers.authorization ?? '';
+  if (!authHeader.startsWith('Bearer ')) {
+    const err = new Error('Token Bearer de Firebase Auth requerido');
+    err.statusCode = 401;
+    throw err;
+  }
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  const decoded = await getAuth().verifyIdToken(idToken);
+  return { uid: decoded.uid, email: decoded.email ?? '' };
+}
+
+export const createCollaborationCheckout = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const user = await requireAuthenticatedUser(req);
+    const { planId, idempotencyKey, returnUrl, confirmationUrl } = req.body ?? {};
+    const result = await service.createContribution({
+      uid: user.uid,
+      email: user.email,
+      planId,
+      idempotencyKey,
+      returnUrl: returnUrl ?? 'https://verbum-v1.vercel.app/',
+      confirmationUrl: confirmationUrl ?? 'https://verbum-v1.vercel.app/api/flow/webhook',
+    });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const flowPaymentWebhook = onRequest({ cors: false }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const body = req.body ?? {};
+    const token = String(body.token ?? '').trim();
+    const secretKey = (process.env.FLOW_SECRET_KEY ?? '').trim();
+
+    // Si hay firma `s` y secreto configurado, validar HMAC-SHA256 antes de consultar
+    if (secretKey && body.s) {
+      const valid = verifyFlowSignature(body, String(body.s), secretKey);
+      if (!valid) {
+        res.status(401).json({ error: 'Firma Flow.cl inválida' });
+        return;
+      }
+    }
+
+    const result = await service.confirmPaymentByToken({ token });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+export const cancelMyCollaboration = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const user = await requireAuthenticatedUser(req);
+    const result = await service.cancelContribution({ uid: user.uid });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
