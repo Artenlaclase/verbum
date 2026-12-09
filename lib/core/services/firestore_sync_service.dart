@@ -86,13 +86,27 @@ class FirestoreSyncService {
   final Map<String, Timer> _cooldownFlushTimers = <String, Timer>{};
   final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
 
-  @visibleForTesting
-  void cancelCooldownTimers() {
-    for (final timer in _cooldownFlushTimers.values) {
-      timer.cancel();
+  /// Cancela temporizadores de cooldown y resincronizaciones diferidas pendientes
+  /// para [uid] (o todos si [uid] es null) al cerrar sesión o cambiar de cuenta,
+  /// impidiendo que tareas programadas crucen entre usuarios (2.8.4F).
+  void cancelPendingSyncForUid(String? uid) {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) {
+      for (final timer in _cooldownFlushTimers.values) {
+        timer.cancel();
+      }
+      _cooldownFlushTimers.clear();
+      _resyncRequestedUids.clear();
+      _afterFlightCooldownByUid.clear();
+      return;
     }
-    _cooldownFlushTimers.clear();
+    _cooldownFlushTimers.remove(cleanUid)?.cancel();
+    _resyncRequestedUids.remove(cleanUid);
+    _afterFlightCooldownByUid.remove(cleanUid);
   }
+
+  @visibleForTesting
+  void cancelCooldownTimers() => cancelPendingSyncForUid(null);
 
   static const Duration _timeout = Duration(seconds: 10);
   Duration get _effectiveTimeout => _timeoutOverride ?? _timeout;

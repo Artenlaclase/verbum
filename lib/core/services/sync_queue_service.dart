@@ -695,6 +695,12 @@ class SyncQueueService {
     return processed;
   }
 
+  /// Reinicia únicamente el estado reactivo en memoria (`state`) al cerrar sesión
+  /// o cambiar de cuenta, conservando intactas las colas persistidas por UID.
+  void resetTransientState() {
+    state.value = SyncState.initial();
+  }
+
   /// Limpia la cola de un usuario específico (al cerrar sesión).
   Future<void> clear({String? uid}) async {
     final effectiveUid = _normalizeUid(uid);

@@ -153,19 +153,29 @@ class OfflineSyncCoordinator {
 
     if (normalizedUid == null) {
       // Cierre de sesión: cancelar cualquier sincronización o reintento diferido
+      final previousUid = _activeUid;
       _activeUid = null;
       _sessionGeneration++;
       _cancelPendingTimers();
       _resyncRequestedUids.clear();
+      if (_flushCallback == null) {
+        FirestoreSyncService.instance.cancelPendingSyncForUid(previousUid);
+        SyncQueueService.instance.resetTransientState();
+      }
       return;
     }
 
     final changedAccount = _activeUid != normalizedUid;
+    final previousUid = _activeUid;
     _activeUid = normalizedUid;
     if (changedAccount) {
       _sessionGeneration++;
       _cancelPendingTimers();
       _resyncRequestedUids.clear();
+      if (_flushCallback == null && previousUid != null) {
+        FirestoreSyncService.instance.cancelPendingSyncForUid(previousUid);
+        SyncQueueService.instance.resetTransientState();
+      }
       _scheduleFlush(
         uid: normalizedUid,
         bypassCooldown: true,

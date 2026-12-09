@@ -94,7 +94,9 @@ class ProfileRepository {
         await prefs.remove(passagesPrefsKeyForUid(uid));
         // Consolidar tombstones históricos en la clave unificada sin eliminarlos
         await FirestoreSyncService.getDeletedPassageIdsForUid(uid);
+        _firestore.cancelPendingSyncForUid(uid);
       }
+      SyncQueueService.instance.resetTransientState();
 
       final db = await _getDatabase();
       if (db != null) {
