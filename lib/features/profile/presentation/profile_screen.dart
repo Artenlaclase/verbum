@@ -6,6 +6,9 @@ import '../../../core/providers/auth_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/liturgical_colors.dart';
+import '../../admin/data/admin_providers.dart';
+import '../../admin/models/admin_models.dart';
+import '../../admin/presentation/admin_panel_screen.dart';
 import '../../auth/presentation/auth_screen.dart';
 import '../../collaboration/models/collaboration_config.dart';
 import '../../collaboration/presentation/about_verbum_screen.dart';
@@ -22,6 +25,7 @@ class ProfileScreen extends ConsumerWidget {
     final profileAsync = ref.watch(userProfileProvider);
     final statsAsync = ref.watch(readingStatsProvider);
     final isCustodio = ref.watch(isCustodioProvider);
+    final adminRole = ref.watch(adminRoleProvider).asData?.value ?? AdminRole.none;
     final isAuthenticated = ref.watch(authStateProvider).asData?.value != null;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -297,6 +301,7 @@ class ProfileScreen extends ConsumerWidget {
             _buildCollaborationSection(
               context: context,
               isCustodio: isCustodio,
+              adminRole: adminRole,
               stats: statsAsync.asData?.value,
             ),
             const SizedBox(height: 24),
@@ -782,6 +787,7 @@ class ProfileScreen extends ConsumerWidget {
   Widget _buildCollaborationSection({
     required BuildContext context,
     required bool isCustodio,
+    required AdminRole adminRole,
     required Map<String, dynamic>? stats,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -903,6 +909,29 @@ class ProfileScreen extends ConsumerWidget {
               );
             },
           ),
+          if (adminRole.canAccessPanel) ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: Icon(Icons.admin_panel_settings_outlined, color: gold),
+              title: const Text(
+                'Panel de Administración',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                'Acceso privado (${adminRole.label})',
+                style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const AdminPanelScreen(),
+                  ),
+                );
+              },
+            ),
+          ],
         ],
       ),
     );

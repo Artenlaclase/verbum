@@ -354,5 +354,17 @@ service cloud.firestore {
         && request.resource.data.motivo.size() <= 500;
       allow read, update, delete: if isModeratorOrAdmin();
     }
+
+    // Registro inmutable de auditoría administrativa (escritura exclusiva backend/Admin SDK)
+    match /admin_audit_logs/{logId} {
+      allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
+
+    // Estado técnico e incidencias del sistema (escritura exclusiva backend/Admin SDK)
+    match /admin_system_incidents/{incidentId} {
+      allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
   }
 }

@@ -17,6 +17,7 @@ export class CollaborationBackendService {
     this.db = db;
     this.flowProvider = flowProvider;
     this.nowProvider = nowProvider;
+    this._inFlightIdempotency = new Map();
   }
 
   _entitlementRef(uid) {
@@ -61,81 +62,99 @@ export class CollaborationBackendService {
     }
 
     const plan = validatePlanAndAmount({ planId });
-    const idemRef = this._idempotencyRef(uid, idempotencyKey);
-    const existingIdem = await idemRef.get();
-    if (existingIdem.exists) {
-      const prev = existingIdem.data();
+    const lockKey = `${uid}_${idempotencyKey}`;
+
+    // Protección contra concurrencia simultánea con la misma idempotencyKey
+    if (this._inFlightIdempotency.has(lockKey)) {
+      const firstResult = await this._inFlightIdempotency.get(lockKey);
       return {
-        ...prev,
+        ...firstResult,
         idempotentReplay: true,
       };
     }
 
-    const now = this.nowProvider();
-    const commerceOrder = `VBM-${plan.id === 'custodio_annual_clp' ? 'A' : 'M'}-${randomUUID().slice(0, 12).toUpperCase()}`;
+    const workPromise = (async () => {
+      const idemRef = this._idempotencyRef(uid, idempotencyKey);
+      const existingIdem = await idemRef.get();
+      if (existingIdem.exists) {
+        const prev = existingIdem.data();
+        return {
+          ...prev,
+          idempotentReplay: true,
+        };
+      }
 
-    const flowRes = await this.flowProvider.createPayment({
-      commerceOrder,
-      subject: plan.label,
-      amount: plan.amountClp,
-      currency: plan.currency,
-      email,
-      urlConfirmation: confirmationUrl,
-      urlReturn: returnUrl,
-    });
+      const now = this.nowProvider();
+      const commerceOrder = `VBM-${plan.id === 'custodio_annual_clp' ? 'A' : 'M'}-${randomUUID().slice(0, 12).toUpperCase()}`;
 
-    const orderDoc = {
-      commerceOrder,
-      uid,
-      planId: plan.id,
-      amountClp: plan.amountClp,
-      currency: plan.currency,
-      token: flowRes.token,
-      flowOrder: flowRes.flowOrder,
-      checkoutUrl: flowRes.checkoutUrl,
-      provider: flowRes.provider,
-      status: 'pending',
-      createdAt: now.toISOString(),
-    };
-
-    await this.db.runTransaction(async (tx) => {
-      const check = await tx.get(idemRef);
-      if (check.exists) return;
-
-      tx.set(idemRef, {
+      const flowRes = await this.flowProvider.createPayment({
         commerceOrder,
-        token: flowRes.token,
-        checkoutUrl: flowRes.checkoutUrl,
-        planId: plan.id,
-        amountClp: plan.amountClp,
+        subject: plan.label,
+        amount: plan.amountClp,
         currency: plan.currency,
-        provider: flowRes.provider,
+        email,
+        urlConfirmation: confirmationUrl,
+        urlReturn: returnUrl,
       });
-      tx.set(this._orderRef(commerceOrder), orderDoc);
-      tx.set(this._transactionRef(uid, commerceOrder), {
-        id: commerceOrder,
+
+      const orderDoc = {
+        commerceOrder,
         uid,
         planId: plan.id,
         amountClp: plan.amountClp,
         currency: plan.currency,
-        status: 'pending',
-        provider: flowRes.provider,
+        token: flowRes.token,
         flowOrder: flowRes.flowOrder,
+        checkoutUrl: flowRes.checkoutUrl,
+        provider: flowRes.provider,
+        isSimulated: this.flowProvider.isSimulated === true,
+        status: 'pending',
         createdAt: now.toISOString(),
-        updatedAt: now.toISOString(),
-      });
-    });
+      };
 
-    return {
-      commerceOrder,
-      token: flowRes.token,
-      checkoutUrl: flowRes.checkoutUrl,
-      planId: plan.id,
-      amountClp: plan.amountClp,
-      currency: plan.currency,
-      provider: flowRes.provider,
-      idempotentReplay: false,
-    };
+      const persisted = await this.db.runTransaction(async (tx) => {
+        const check = await tx.get(idemRef);
+        if (check.exists) {
+          return { ...check.data(), idempotentReplay: true };
+        }
+
+        const summary = {
+          commerceOrder,
+          token: flowRes.token,
+          checkoutUrl: flowRes.checkoutUrl,
+          planId: plan.id,
+          amountClp: plan.amountClp,
+          currency: plan.currency,
+          provider: flowRes.provider,
+          isSimulated: this.flowProvider.isSimulated === true,
+        };
+        tx.set(idemRef, summary);
+        tx.set(this._orderRef(commerceOrder), orderDoc);
+        tx.set(this._transactionRef(uid, commerceOrder), {
+          id: commerceOrder,
+          uid,
+          planId: plan.id,
+          amountClp: plan.amountClp,
+          currency: plan.currency,
+          status: 'pending',
+          provider: flowRes.provider,
+          isSimulated: this.flowProvider.isSimulated === true,
+          flowOrder: flowRes.flowOrder,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        });
+        return { ...summary, idempotentReplay: false };
+      });
+
+      return persisted;
+    })();
+
+    this._inFlightIdempotency.set(lockKey, workPromise);
+    try {
+      return await workPromise;
+    } finally {
+      this._inFlightIdempotency.delete(lockKey);
+    }
   }
 
   /**

@@ -51,6 +51,7 @@ export class FlowSandboxClient {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.fetchImpl = fetchImpl;
     this.providerName = 'flow_sandbox';
+    this.isSimulated = false;
   }
 
   async _postForm(path, params) {
@@ -142,6 +143,7 @@ export class FlowSandboxClient {
 export class SimulatedFlowProvider {
   constructor() {
     this.providerName = 'flow_simulated';
+    this.isSimulated = true;
     this._payments = new Map();
     this._cancelledSubscriptions = new Set();
   }
@@ -212,11 +214,13 @@ export function createFlowProvider(env = process.env) {
   const apiKey = (env.FLOW_API_KEY ?? '').trim();
   const secretKey = (env.FLOW_SECRET_KEY ?? '').trim();
   const flowEnv = (env.FLOW_ENV ?? 'sandbox').trim().toLowerCase();
+  const requireRealSandbox =
+    String(env.FLOW_REQUIRE_REAL_SANDBOX ?? '').trim().toLowerCase() === 'true';
 
-  // Seguridad Etapa 4: impedir activación accidental de producción sin autorización
+  // Seguridad: jamás simular silenciosamente un pago de producción ni activar producción sin autorización
   if (flowEnv === 'production') {
     throw new Error(
-      'Cobros reales en producción deshabilitados en Etapa 4. Usa FLOW_ENV=sandbox o modo simulado.',
+      'Cobros reales en producción deshabilitados. Nunca se permite simular un pago de producción.',
     );
   }
 
@@ -226,6 +230,12 @@ export function createFlowProvider(env = process.env) {
       secretKey,
       baseUrl: FLOW_SANDBOX_BASE_URL,
     });
+  }
+
+  if (requireRealSandbox) {
+    throw new Error(
+      'FLOW_REQUIRE_REAL_SANDBOX=true pero faltan FLOW_API_KEY o FLOW_SECRET_KEY.',
+    );
   }
 
   return new SimulatedFlowProvider();

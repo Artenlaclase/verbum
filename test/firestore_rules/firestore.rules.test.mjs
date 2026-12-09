@@ -574,3 +574,53 @@ test('12. Pasajes discontinuos en passages: valida verse_keys, inmutabilidad, to
   await assertFails(setDoc(discontRef, validDiscontPayload));
   await assertFails(setDoc(discontRef, validDiscontPayload, { merge: true }));
 });
+
+test('13. Panel de Administración (Etapa 5): auditoría solo lectura para admin/mod, escritura bloqueada desde cliente y privacidad estricta de notas/subrayados/pasajes', async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'admin_audit_logs', 'audit_1'), {
+      action: 'grant_custodio',
+      actorUid: 'admin_1',
+      actorRole: 'admin',
+      targetId: 'alice',
+    });
+    await setDoc(doc(db, 'admin_system_incidents', 'inc_1'), {
+      severity: 'info',
+      subsystem: 'sync',
+      summary: 'Chequeo de prueba',
+    });
+    await setDoc(doc(db, 'users', 'alice', 'notes', 'note_priv_1'), {
+      uid: 'alice',
+      contenido: 'Nota espiritual privada',
+    });
+    await setDoc(doc(db, 'users', 'alice', 'highlights', 'hl_RVR09_19_23_4'), {
+      uid: 'alice',
+      color: '#D8B451',
+    });
+    await setDoc(doc(db, 'users', 'alice', 'passages', 'pas_priv_1'), {
+      uid: 'alice',
+      referencia_inicio: 'Salmos 23:4',
+    });
+  });
+
+  const regularDb = testEnv.authenticatedContext('bob').firestore();
+  const modDb = testEnv.authenticatedContext('mod_1', { role: 'moderator' }).firestore();
+  const adminDb = testEnv.authenticatedContext('admin_1', { role: 'admin' }).firestore();
+
+  // Usuario regular NO puede leer ni escribir auditoría ni incidencias
+  await assertFails(getDoc(doc(regularDb, 'admin_audit_logs', 'audit_1')));
+  await assertFails(setDoc(doc(regularDb, 'admin_audit_logs', 'audit_2'), { action: 'spoof' }));
+  await assertFails(getDoc(doc(regularDb, 'admin_system_incidents', 'inc_1')));
+
+  // Admin y moderador pueden LEER auditoría e incidencias, pero NUNCA escribir desde cliente
+  await assertSucceeds(getDoc(doc(modDb, 'admin_audit_logs', 'audit_1')));
+  await assertSucceeds(getDoc(doc(adminDb, 'admin_audit_logs', 'audit_1')));
+  await assertSucceeds(getDoc(doc(adminDb, 'admin_system_incidents', 'inc_1')));
+  await assertFails(setDoc(doc(adminDb, 'admin_audit_logs', 'audit_forged'), { action: 'forged' }));
+  await assertFails(setDoc(doc(adminDb, 'admin_system_incidents', 'inc_forged'), { summary: 'forged' }));
+
+  // Admin NO puede leer notas, subrayados ni pasajes privados de otros usuarios
+  await assertFails(getDoc(doc(adminDb, 'users', 'alice', 'notes', 'note_priv_1')));
+  await assertFails(getDoc(doc(adminDb, 'users', 'alice', 'highlights', 'hl_RVR09_19_23_4')));
+  await assertFails(getDoc(doc(adminDb, 'users', 'alice', 'passages', 'pas_priv_1')));
+});

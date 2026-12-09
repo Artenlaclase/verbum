@@ -11,6 +11,7 @@ import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { onRequest } from 'firebase-functions/v2/https';
+import { AdminBackendService } from './src/adminService.mjs';
 import { CollaborationBackendService } from './src/collaborationService.mjs';
 import { createFlowProvider, verifyFlowSignature } from './src/flowClient.mjs';
 
@@ -19,6 +20,7 @@ initializeApp();
 const db = getFirestore();
 const flowProvider = createFlowProvider(process.env);
 const service = new CollaborationBackendService({ db, flowProvider });
+const adminService = new AdminBackendService({ db });
 
 async function requireAuthenticatedUser(req) {
   const authHeader = req.headers.authorization ?? '';
@@ -29,7 +31,11 @@ async function requireAuthenticatedUser(req) {
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
   const decoded = await getAuth().verifyIdToken(idToken);
-  return { uid: decoded.uid, email: decoded.email ?? '' };
+  return {
+    uid: decoded.uid,
+    email: decoded.email ?? '',
+    role: typeof decoded.role === 'string' ? decoded.role : 'user',
+  };
 }
 
 export const createCollaborationCheckout = onRequest({ cors: true }, async (req, res) => {
@@ -88,6 +94,48 @@ export const cancelMyCollaboration = onRequest({ cors: true }, async (req, res) 
   try {
     const user = await requireAuthenticatedUser(req);
     const result = await service.cancelContribution({ uid: user.uid });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const adminSetCustodioEntitlement = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const actor = await requireAuthenticatedUser(req);
+    const { targetUid, action, planId, reason, authorizationRef } = req.body ?? {};
+    const result = await adminService.setCustodioEntitlementWithAudit({
+      actor,
+      targetUid,
+      action,
+      planId,
+      reason,
+      authorizationRef,
+    });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const adminModerateForumReport = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const actor = await requireAuthenticatedUser(req);
+    const { reportId, resolution, note } = req.body ?? {};
+    const result = await adminService.moderateForumReport({
+      actor,
+      reportId,
+      resolution,
+      note,
+    });
     res.status(200).json(result);
   } catch (e) {
     res.status(e.statusCode ?? 400).json({ error: e.message });
