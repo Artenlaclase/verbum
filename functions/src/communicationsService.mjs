@@ -130,12 +130,19 @@ export class CommunicationsBackendService {
     emailProvider = new SimulatedEmailProvider(),
     unsubSecret = DEFAULT_UNSUB_SECRET,
     nowProvider = () => new Date(),
+    liveEmailEnabled = false,
   }) {
     if (!db) throw new Error('db es requerido');
+    if (emailProvider?.isSimulated !== true && liveEmailEnabled !== true) {
+      throw new Error(
+        'Envío de correos reales bloqueado desde backend (ENABLE_LIVE_EMAIL != true).',
+      );
+    }
     this.db = db;
     this.emailProvider = emailProvider;
     this.unsubSecret = unsubSecret;
     this.nowProvider = nowProvider;
+    this.liveEmailEnabled = liveEmailEnabled === true;
   }
 
   _assertAdmin(actor) {
@@ -537,8 +544,19 @@ export class CommunicationsBackendService {
     }
 
     // 2. Eliminar subcolecciones personales privadas (nunca tocar transactions ni audit logs)
+    // Reintentable/idempotente ante fallos parciales.
     const purgedCollections = {};
-    const personalSubcollections = ['notes', 'highlights', 'passages', 'history', 'bookmarks'];
+    const personalSubcollections = [
+      'notes',
+      'highlights',
+      'passages',
+      'history',
+      'bookmarks',
+      'data',
+      'preferences',
+      'legal_consents',
+      'entitlements',
+    ];
     if (typeof this.db.collection === 'function') {
       for (const sub of personalSubcollections) {
         const snap = await this.db.collection(`users/${uid}/${sub}`).get();

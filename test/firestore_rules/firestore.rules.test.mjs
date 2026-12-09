@@ -48,6 +48,20 @@ test.after(async () => {
 
 test.beforeEach(async () => {
   await testEnv.clearFirestore();
+  // Usuarios base de pruebas 1-14 con consentimiento legal vigente registrado por backend.
+  // Los usuarios creados directo sin consentimiento (ej. charlie_direct en Test 15) NO se siembran aquí.
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    for (const uid of ['alice', 'bob', 'mod1', 'admin1']) {
+      await setDoc(doc(adminDb, `users/${uid}/legal_consents/current`), {
+        uid,
+        acceptedTerms: true,
+        readPrivacy: true,
+        documentsVersion: '2026.1',
+        serverTimestamp: '2026-12-09T00:00:00.000Z',
+      });
+    }
+  });
 });
 
 test('1. Acceso sin autenticación denegado en usuarios, foro y reportes', async () => {
@@ -674,4 +688,73 @@ test('14. Etapa 6.2 Privacidad y Comunicaciones: consentimientos, boletín y sol
   await assertSucceeds(getDoc(doc(adminDb, 'community_campaigns', 'camp_1')));
   await assertFails(setDoc(doc(adminDb, 'newsletter_subscribers', 'alice'), { subscribed: true }));
   await assertFails(setDoc(doc(adminDb, 'community_campaigns', 'camp_2'), { subject: 'forged' }));
+});
+
+test('15. Cierre RC1: cuenta directa en Firebase Auth sin consentimiento legal vigente no puede realizar operaciones privadas', async () => {
+  const charlieDb = testEnv.authenticatedContext('charlie_direct').firestore();
+
+  // Sin users/charlie_direct/legal_consents/current, TODA escritura privada es rechazada
+  await assertFails(setDoc(doc(charlieDb, 'users', 'charlie_direct'), { displayName: 'Charlie' }));
+  await assertFails(setDoc(doc(charlieDb, 'users', 'charlie_direct', 'history', 'h1'), { libro_id: 19 }));
+  await assertFails(
+    setDoc(doc(charlieDb, 'users', 'charlie_direct', 'notes', 'note_c1'), {
+      remote_id: 'note_c1',
+      uid: 'charlie_direct',
+      canonical_key: 'RVR09:19:23:1',
+      edition_code: 'RVR09',
+      schema_version: 2,
+      libro_id: 19,
+      capitulo: 23,
+      versiculo: 1,
+      contenido: 'Intento sin consentimiento',
+    }),
+  );
+  await assertFails(
+    setDoc(doc(charlieDb, 'users', 'charlie_direct', 'highlights', 'hl_RVR09_19_23_1'), {
+      uid: 'charlie_direct',
+      canonical_key: 'RVR09:19:23:1',
+      edition_code: 'RVR09',
+      schema_version: 2,
+      libro_id: 19,
+      capitulo: 23,
+      versiculo: 1,
+      color: 'gold',
+    }),
+  );
+  await assertFails(
+    setDoc(doc(charlieDb, 'forum_topics', 'topic_unconsented'), {
+      autor_uid: 'charlie_direct',
+      titulo: 'Tema sin consentimiento',
+      contenido: 'Contenido suficientemente largo',
+      categoria: 'Reflexión',
+      respuestas_count: 0,
+      likes: [],
+    }),
+  );
+
+  // Cuando el backend registra consentimiento vigente, se habilitan las operaciones privadas
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users/charlie_direct/legal_consents/current'), {
+      uid: 'charlie_direct',
+      acceptedTerms: true,
+      readPrivacy: true,
+      documentsVersion: '2026.1',
+      serverTimestamp: '2026-12-09T18:00:00.000Z',
+    });
+  });
+
+  await assertSucceeds(setDoc(doc(charlieDb, 'users', 'charlie_direct'), { displayName: 'Charlie' }));
+  await assertSucceeds(
+    setDoc(doc(charlieDb, 'users', 'charlie_direct', 'notes', 'note_c1'), {
+      remote_id: 'note_c1',
+      uid: 'charlie_direct',
+      canonical_key: 'RVR09:19:23:1',
+      edition_code: 'RVR09',
+      schema_version: 2,
+      libro_id: 19,
+      capitulo: 23,
+      versiculo: 1,
+      contenido: 'Nota válida tras consentimiento backend',
+    }),
+  );
 });

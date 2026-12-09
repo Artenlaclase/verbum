@@ -23,6 +23,8 @@ import { createFlowProvider, verifyFlowSignature } from './src/flowClient.mjs';
 initializeApp();
 
 const db = getFirestore();
+const isLivePaymentsEnabled = process.env.ENABLE_LIVE_PAYMENTS === 'true';
+const isLiveEmailEnabled = process.env.ENABLE_LIVE_EMAIL === 'true';
 const flowProvider = createFlowProvider(process.env);
 const service = new CollaborationBackendService({ db, flowProvider });
 const adminService = new AdminBackendService({ db });
@@ -30,7 +32,18 @@ const communicationsService = new CommunicationsBackendService({
   db,
   emailProvider: new SimulatedEmailProvider(),
   unsubSecret: resolveUnsubscribeSecret(process.env),
+  liveEmailEnabled: isLiveEmailEnabled,
 });
+
+function assertPaymentsEnabledOrThrow() {
+  if (!isLivePaymentsEnabled) {
+    const err = new Error(
+      'Los aportes económicos están desactivados en backend para la versión gratuita de lanzamiento.',
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+}
 
 async function requireAuthenticatedUser(req) {
   const authHeader = req.headers.authorization ?? '';
@@ -55,7 +68,9 @@ export const createCollaborationCheckout = onRequest({ cors: true }, async (req,
     return;
   }
   try {
+    assertPaymentsEnabledOrThrow();
     const user = await requireAuthenticatedUser(req);
+    await communicationsService.assertLegalConsentRecorded({ uid: user.uid });
     const {
       frequency = 'one_time',
       amountClp = 2990,
@@ -86,6 +101,7 @@ export const flowPaymentWebhook = onRequest({ cors: false }, async (req, res) =>
     return;
   }
   try {
+    assertPaymentsEnabledOrThrow();
     const body = req.body ?? {};
     const token = String(body.token ?? '').trim();
     const secretKey = (process.env.FLOW_SECRET_KEY ?? '').trim();

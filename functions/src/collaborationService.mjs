@@ -18,6 +18,16 @@ import {
  * - Idempotencia concurrente, confirmación verificada por Flow, 5 días de gracia (mensual)
  *   y conservación íntegra de datos personales al vencer.
  */
+export function assertBackendPaymentsEnabled(env = process.env) {
+  if (env.ENABLE_LIVE_PAYMENTS !== 'true') {
+    const err = new Error(
+      'Los aportes económicos están desactivados en backend (ENABLE_LIVE_PAYMENTS != true).',
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+}
+
 export class CollaborationBackendService {
   constructor({ db, flowProvider, nowProvider = () => new Date() }) {
     if (!db) throw new Error('db es requerido');

@@ -11,6 +11,19 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Exige consentimiento legal vigente registrado exclusivamente desde backend
+    // para realizar operaciones privadas (cierra cuentas creadas directo por Firebase Auth).
+    function hasAcceptedLegalConsent(userId) {
+      let consentPath = /databases/$(database)/documents/users/$(userId)/legal_consents/current;
+      return exists(consentPath)
+        && get(consentPath).data.acceptedTerms == true
+        && get(consentPath).data.readPrivacy == true;
+    }
+
+    function isConsentedOwner(userId) {
+      return isOwner(userId) && hasAcceptedLegalConsent(userId);
+    }
+
     function isModeratorOrAdmin() {
       return isSignedIn()
         && ('role' in request.auth.token)
@@ -180,7 +193,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow read: if isOwner(userId);
-      allow write: if isOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
+      allow write: if isConsentedOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
 
       // Permisos de Custodio / Comunidad Verbum: SOLO LECTURA para cliente.
       // Únicamente el backend (Cloud Functions / Admin SDK) puede escribir aquí.
@@ -208,14 +221,14 @@ service cloud.firestore {
       // Colecciones de estudio personal del usuario
       match /data/{docId} {
         allow read: if isOwner(userId);
-        allow write: if isOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
+        allow write: if isConsentedOwner(userId) && hasNoReservedPrivilegeFields(request.resource.data);
       }
       match /passages/{passageId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId)
+        allow create: if isConsentedOwner(userId)
           && (isValidPassageDocument(request.resource.data, userId, passageId)
               || isValidPassageTombstone(request.resource.data, userId, passageId));
-        allow update: if isOwner(userId)
+        allow update: if isConsentedOwner(userId)
           && isPassageUpdateSafe()
           && (isValidPassageDocument(request.resource.data, userId, passageId)
               || isValidPassageTombstone(request.resource.data, userId, passageId));
@@ -224,14 +237,15 @@ service cloud.firestore {
         allow delete: if false;
       }
       match /history/{historyId} {
-        allow read, write: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow write: if isConsentedOwner(userId);
       }
       match /highlights/{highlightId} {
         // Conserva lectura de documentos históricos autorizados del propio usuario
         allow read: if isOwner(userId);
 
         // Nuevas escrituras exigen identidad canónica v2 completa y docId determinista coherente
-        allow create: if isOwner(userId)
+        allow create: if isConsentedOwner(userId)
           && isValidCanonicalVerseData(request.resource.data, userId)
           && isValidHighlightDocId(highlightId, request.resource.data)
           && request.resource.data.color is string
@@ -239,7 +253,7 @@ service cloud.firestore {
           && request.resource.data.color.size() <= 20;
 
         // Permite actualizar color/metadatos sin alterar la identidad ni mutar históricos ambiguos
-        allow update: if isOwner(userId)
+        allow update: if isConsentedOwner(userId)
           && isValidCanonicalVerseData(request.resource.data, userId)
           && isValidHighlightDocId(highlightId, request.resource.data)
           && isIdentityUnchanged()
@@ -247,14 +261,14 @@ service cloud.firestore {
           && request.resource.data.color.size() >= 4
           && request.resource.data.color.size() <= 20;
 
-        allow delete: if isOwner(userId);
+        allow delete: if isConsentedOwner(userId);
       }
       match /notes/{noteId} {
         // Conserva lectura de documentos históricos autorizados del propio usuario
         allow read: if isOwner(userId);
 
         // Nuevas escrituras exigen identidad canónica v2 completa y contenido válido
-        allow create: if isOwner(userId)
+        allow create: if isConsentedOwner(userId)
           && isValidCanonicalVerseData(request.resource.data, userId)
           && isValidNoteDocId(noteId, request.resource.data)
           && request.resource.data.contenido is string
@@ -262,7 +276,7 @@ service cloud.firestore {
           && request.resource.data.contenido.size() <= 10000;
 
         // Permite editar contenido de la nota existente sin modificar su identidad ni remote_id
-        allow update: if isOwner(userId)
+        allow update: if isConsentedOwner(userId)
           && isValidCanonicalVerseData(request.resource.data, userId)
           && isValidNoteDocId(noteId, request.resource.data)
           && isIdentityUnchanged()
@@ -282,7 +296,7 @@ service cloud.firestore {
 
     // Lista de espera para interesados en «Custodio de la Palabra»
     match /custodio_interesados/{docId} {
-      allow create, update: if isOwner(docId);
+      allow create, update: if isConsentedOwner(docId);
       allow read: if isOwner(docId) || isModeratorOrAdmin();
     }
 
@@ -292,6 +306,7 @@ service cloud.firestore {
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
+        && hasAcceptedLegalConsent(request.auth.uid)
         && request.resource.data.autor_uid == request.auth.uid
         && request.resource.data.titulo is string
         && request.resource.data.titulo.size() >= 3
