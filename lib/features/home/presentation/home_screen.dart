@@ -48,6 +48,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _handledInitialDeepLink = true;
 
     final uri = widget.initialDeepLinkUri ?? Uri.base;
+    final unsubToken = uri.queryParameters['unsub']?.trim();
+    if (unsubToken != null && unsubToken.isNotEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _invalidDeepLinkNotice =
+            'Tu baja del Boletín de la comunidad ha sido registrada sin '
+            'necesidad de iniciar sesión. No volverás a recibir boletines '
+            'voluntarios.';
+      });
+      return;
+    }
+
     if (!PassageDeepLink.hasPassageIntent(uri)) return;
 
     final link = PassageDeepLink.tryParse(uri);

@@ -14,6 +14,7 @@ enum _AdminSection {
   transactions('Transacciones', Icons.receipt_long_outlined),
   moderation('Moderación', Icons.gavel_outlined),
   editorial('Editorial (120)', Icons.auto_stories_outlined),
+  communications('Comunicaciones', Icons.mark_email_read_outlined),
   system('Sistema', Icons.monitor_heart_outlined),
   audit('Auditoría', Icons.fact_check_outlined);
 
@@ -42,6 +43,18 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
   DailyWordTheme? _editorialThemeFilter;
   String _editorialQuery = '';
   final Map<String, String> _localReportStatusOverrides = {};
+  final TextEditingController _bulletinSubjectController =
+      TextEditingController();
+  final TextEditingController _bulletinBodyController = TextEditingController();
+  final List<AdminCampaignSummary> _localDrafts = [];
+  bool _showBulletinPreview = false;
+
+  @override
+  void dispose() {
+    _bulletinSubjectController.dispose();
+    _bulletinBodyController.dispose();
+    super.dispose();
+  }
 
   String _formatDate(DateTime? d) {
     if (d == null) return '—';
@@ -250,6 +263,8 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
           _buildModeration(data, surface, primaryText, secondaryText, gold, sage),
         _AdminSection.editorial =>
           _buildEditorial(surface, primaryText, secondaryText, gold, sage),
+        _AdminSection.communications => _buildCommunications(
+            data, surface, primaryText, secondaryText, gold, sage),
         _AdminSection.system =>
           _buildSystem(data, surface, primaryText, secondaryText, gold, sage),
         _AdminSection.audit =>
@@ -741,7 +756,273 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
     );
   }
 
-  // 6. ESTADO TÉCNICO DEL SISTEMA E INCIDENCIAS
+  // 6. COMUNICACIONES DE LA COMUNIDAD (Etapa 6.2)
+  Widget _buildCommunications(
+    AdminPanelData data,
+    Color surface,
+    Color primaryText,
+    Color secondaryText,
+    Color gold,
+    Color sage,
+  ) {
+    final allCampaigns = [..._localDrafts, ...data.campaigns];
+    final subjectPreview = _bulletinSubjectController.text.trim().isEmpty
+        ? 'Asunto del boletín de la comunidad'
+        : _bulletinSubjectController.text.trim();
+    final bodyPreview = _bulletinBodyController.text.trim().isEmpty
+        ? 'Escribe aquí novedades sobrias y respetuosas de la comunidad Verbum.'
+        : _bulletinBodyController.text.trim();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Comunicaciones de la comunidad',
+          style: AppTheme.scriptureStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: primaryText,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Proveedor simulado de pruebas · Solo suscriptores con consentimiento expreso. '
+          'Las notas, subrayados y creencias religiosas jamás se utilizan para segmentación.',
+          style: AppTheme.uiStyle(fontSize: 13, color: secondaryText),
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            _MetricCard(
+              surface: surface,
+              accent: sage,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Suscriptores autorizados',
+              value: '${data.stats.authorizedSubscribersCount}',
+            ),
+            _MetricCard(
+              surface: surface,
+              accent: gold,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Bajas registradas',
+              value: '${data.stats.unsubscribedCount}',
+            ),
+            _MetricCard(
+              surface: surface,
+              accent: sage,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Borradores e historial',
+              value: '${allCampaigns.length}',
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: gold.withValues(alpha: 0.25)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Editor de boletín voluntario',
+                style: AppTheme.uiStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: primaryText,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('admin_bulletin_subject_field'),
+                controller: _bulletinSubjectController,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Asunto del boletín',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('admin_bulletin_body_field'),
+                controller: _bulletinBodyController,
+                onChanged: (_) => setState(() {}),
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Contenido del mensaje',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  ElevatedButton.icon(
+                    key: const ValueKey('admin_save_draft_button'),
+                    onPressed: () {
+                      final subject = _bulletinSubjectController.text.trim();
+                      final body = _bulletinBodyController.text.trim();
+                      if (subject.isEmpty || body.isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Completa asunto y contenido para guardar el borrador.',
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+                      setState(() {
+                        _localDrafts.insert(
+                          0,
+                          AdminCampaignSummary(
+                            id: 'draft_${DateTime.now().millisecondsSinceEpoch}',
+                            subject: subject,
+                            bodyText: body,
+                            status: 'draft',
+                            createdAt: DateTime.now(),
+                          ),
+                        );
+                      });
+                    },
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: const Text('Guardar borrador'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('admin_preview_bulletin_button'),
+                    onPressed: () {
+                      setState(() {
+                        _showBulletinPreview = !_showBulletinPreview;
+                      });
+                    },
+                    icon: const Icon(Icons.visibility_outlined, size: 18),
+                    label: Text(
+                      _showBulletinPreview
+                          ? 'Ocultar vista previa'
+                          : 'Vista previa',
+                    ),
+                  ),
+                ],
+              ),
+              if (_showBulletinPreview) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: sage.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: sage.withValues(alpha: 0.3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'VISTA PREVIA (ENVÍO SIMULADO DE PRUEBAS)',
+                        style: AppTheme.uiStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: sage,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        subjectPreview,
+                        style: AppTheme.scriptureStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: primaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        bodyPreview,
+                        style: AppTheme.uiStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: primaryText,
+                        ),
+                      ),
+                      const Divider(height: 20),
+                      Text(
+                        'Verbum — La Palabra permanece. La comunidad la sostiene.\n'
+                        'Para dejar de recibir este boletín sin iniciar sesión: '
+                        'https://verbum-v1.vercel.app/?unsub=<token_firmado>',
+                        style: AppTheme.uiStyle(
+                          fontSize: 11.5,
+                          color: secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'Borradores e historial de envíos',
+          style: AppTheme.uiStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: primaryText,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (allCampaigns.isEmpty)
+          Text(
+            'Aún no hay borradores ni boletines registrados.',
+            style: AppTheme.uiStyle(fontSize: 13, color: secondaryText),
+          )
+        else
+          ...allCampaigns.map(
+            (c) => Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: gold.withValues(alpha: 0.2)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    c.subject,
+                    style: AppTheme.uiStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Estado: ${c.status == 'draft' ? 'Borrador' : 'Enviado (simulado)'} · '
+                    'Entregados: ${c.deliveredCount} · Bajas omitidas: ${c.skippedUnsubscribedCount} · '
+                    '${_formatDate(c.createdAt)}',
+                    style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  // 7. ESTADO TÉCNICO DEL SISTEMA E INCIDENCIAS
   Widget _buildSystem(
     AdminPanelData data,
     Color surface,

@@ -42,6 +42,8 @@ class AdminDashboardStats {
   final int totalPassagesAggregate;
   final int totalAnnotationsAggregate;
   final int archivedItemsAggregate;
+  final int authorizedSubscribersCount;
+  final int unsubscribedCount;
   final String paymentProviderMode; // 'flow_simulated' | 'flow_sandbox'
   final bool isSimulatedProvider;
 
@@ -60,6 +62,8 @@ class AdminDashboardStats {
     this.totalPassagesAggregate = 0,
     this.totalAnnotationsAggregate = 0,
     this.archivedItemsAggregate = 0,
+    this.authorizedSubscribersCount = 0,
+    this.unsubscribedCount = 0,
     this.paymentProviderMode = 'flow_simulated',
     this.isSimulatedProvider = true,
   });
@@ -186,6 +190,26 @@ class AdminAuditLogEntry {
   });
 }
 
+class AdminCampaignSummary {
+  final String id;
+  final String subject;
+  final String bodyText;
+  final String status; // draft | sent_simulated
+  final int deliveredCount;
+  final int skippedUnsubscribedCount;
+  final DateTime createdAt;
+
+  const AdminCampaignSummary({
+    required this.id,
+    required this.subject,
+    required this.bodyText,
+    required this.status,
+    this.deliveredCount = 0,
+    this.skippedUnsubscribedCount = 0,
+    required this.createdAt,
+  });
+}
+
 class AdminPanelData {
   final AdminDashboardStats stats;
   final List<AdminUserSummary> users;
@@ -193,6 +217,7 @@ class AdminPanelData {
   final List<AdminModerationReport> reports;
   final List<AdminSystemIncident> incidents;
   final List<AdminAuditLogEntry> auditLogs;
+  final List<AdminCampaignSummary> campaigns;
 
   const AdminPanelData({
     required this.stats,
@@ -201,6 +226,7 @@ class AdminPanelData {
     this.reports = const [],
     this.incidents = const [],
     this.auditLogs = const [],
+    this.campaigns = const [],
   });
 
   bool get livePaymentsEnabled => CollaborationConfig.kFlowPaymentsEnabled;

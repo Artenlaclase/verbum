@@ -13,6 +13,10 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { onRequest } from 'firebase-functions/v2/https';
 import { AdminBackendService } from './src/adminService.mjs';
 import { CollaborationBackendService } from './src/collaborationService.mjs';
+import {
+  CommunicationsBackendService,
+  SimulatedEmailProvider,
+} from './src/communicationsService.mjs';
 import { createFlowProvider, verifyFlowSignature } from './src/flowClient.mjs';
 
 initializeApp();
@@ -21,6 +25,10 @@ const db = getFirestore();
 const flowProvider = createFlowProvider(process.env);
 const service = new CollaborationBackendService({ db, flowProvider });
 const adminService = new AdminBackendService({ db });
+const communicationsService = new CommunicationsBackendService({
+  db,
+  emailProvider: new SimulatedEmailProvider(),
+});
 
 async function requireAuthenticatedUser(req) {
   const authHeader = req.headers.authorization ?? '';
@@ -145,6 +153,60 @@ export const adminModerateForumReport = onRequest({ cors: true }, async (req, re
       reportId,
       resolution,
       note,
+    });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const recordLegalConsent = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const user = await requireAuthenticatedUser(req);
+    const { acceptedTerms, readPrivacy, newsletterOptIn, documentsVersion } = req.body ?? {};
+    const result = await communicationsService.recordUserConsent({
+      uid: user.uid,
+      email: user.email,
+      acceptedTerms,
+      readPrivacy,
+      newsletterOptIn,
+      documentsVersion,
+    });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const unsubscribeNewsletterByToken = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const token = String(req.body?.token ?? req.query?.token ?? '').trim();
+    const result = await communicationsService.unsubscribeBySignedToken({ token });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
+export const requestMyAccountDeletion = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const user = await requireAuthenticatedUser(req);
+    const result = await communicationsService.requestAccountDeletion({
+      uid: user.uid,
+      email: user.email,
+      reason: String(req.body?.reason ?? ''),
     });
     res.status(200).json(result);
   } catch (e) {

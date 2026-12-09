@@ -195,6 +195,16 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Consentimientos legales y preferencias de comunicaciones: SOLO LECTURA para dueño.
+      match /legal_consents/{docId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+      match /communication_preferences/{docId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
       // Colecciones de estudio personal del usuario
       match /data/{docId} {
         allow read: if isOwner(userId);
@@ -364,6 +374,24 @@ service cloud.firestore {
     // Estado técnico e incidencias del sistema (escritura exclusiva backend/Admin SDK)
     match /admin_system_incidents/{incidentId} {
       allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
+
+    // Comunicaciones de la comunidad, auditoría de consentimientos y bajas (solo backend escribe)
+    match /newsletter_subscribers/{subscriberUid} {
+      allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
+    match /community_campaigns/{campaignId} {
+      allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
+    match /consent_audit_logs/{logId} {
+      allow read: if isModeratorOrAdmin();
+      allow write: if false;
+    }
+    match /account_deletion_requests/{userId} {
+      allow read: if isOwner(userId) || isModeratorOrAdmin();
       allow write: if false;
     }
   }

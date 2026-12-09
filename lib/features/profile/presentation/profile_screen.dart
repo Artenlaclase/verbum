@@ -13,6 +13,7 @@ import '../../auth/presentation/auth_screen.dart';
 import '../../collaboration/models/collaboration_config.dart';
 import '../../collaboration/presentation/about_verbum_screen.dart';
 import '../../collaboration/presentation/collaboration_screen.dart';
+import '../../legal/presentation/my_communications_screen.dart';
 import 'my_notes_screen.dart';
 import 'organize_relicario_screen.dart';
 import '../../forum/presentation/forum_screen.dart';
@@ -907,6 +908,27 @@ class ProfileScreen extends ConsumerWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => const CollaborationScreen(),
+                ),
+              );
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.mark_email_read_outlined, color: sage),
+            title: const Text(
+              'Mis comunicaciones y privacidad',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'Boletín voluntario, documentos legales, exportación y baja',
+              style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const MyCommunicationsScreen(),
                 ),
               );
             },

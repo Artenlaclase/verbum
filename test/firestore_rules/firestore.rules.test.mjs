@@ -624,3 +624,54 @@ test('13. Panel de Administración (Etapa 5): auditoría solo lectura para admin
   await assertFails(getDoc(doc(adminDb, 'users', 'alice', 'highlights', 'hl_RVR09_19_23_4')));
   await assertFails(getDoc(doc(adminDb, 'users', 'alice', 'passages', 'pas_priv_1')));
 });
+
+test('14. Etapa 6.2 Privacidad y Comunicaciones: consentimientos, boletín y solicitudes de borrado son solo escritura backend', async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'users', 'alice', 'legal_consents', 'current'), {
+      uid: 'alice',
+      acceptedTerms: true,
+      readPrivacy: true,
+      documentsVersion: '2026.1',
+    });
+    await setDoc(doc(db, 'users', 'alice', 'communication_preferences', 'current'), {
+      uid: 'alice',
+      newsletterOptIn: false,
+    });
+    await setDoc(doc(db, 'newsletter_subscribers', 'alice'), {
+      uid: 'alice',
+      email: 'alice@demo.verbum',
+      subscribed: false,
+    });
+    await setDoc(doc(db, 'community_campaigns', 'camp_1'), {
+      subject: 'Boletín de prueba',
+      status: 'draft',
+    });
+    await setDoc(doc(db, 'account_deletion_requests', 'alice'), {
+      uid: 'alice',
+      status: 'requested',
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext('alice').firestore();
+  const bobDb = testEnv.authenticatedContext('bob').firestore();
+  const adminDb = testEnv.authenticatedContext('admin_1', { role: 'admin' }).firestore();
+
+  // Dueño puede leer sus propios consentimientos y solicitud de borrado, pero NO escribirlos
+  await assertSucceeds(getDoc(doc(aliceDb, 'users', 'alice', 'legal_consents', 'current')));
+  await assertSucceeds(getDoc(doc(aliceDb, 'users', 'alice', 'communication_preferences', 'current')));
+  await assertSucceeds(getDoc(doc(aliceDb, 'account_deletion_requests', 'alice')));
+  await assertFails(setDoc(doc(aliceDb, 'users', 'alice', 'legal_consents', 'current'), { acceptedTerms: false }));
+  await assertFails(setDoc(doc(aliceDb, 'account_deletion_requests', 'alice'), { status: 'forged' }));
+
+  // Otro usuario no puede leer consentimientos ni lista de suscriptores
+  await assertFails(getDoc(doc(bobDb, 'users', 'alice', 'legal_consents', 'current')));
+  await assertFails(getDoc(doc(bobDb, 'newsletter_subscribers', 'alice')));
+  await assertFails(getDoc(doc(bobDb, 'community_campaigns', 'camp_1')));
+
+  // Admin puede leer suscriptores/campañas, pero NO escribirlos desde cliente (solo Admin SDK)
+  await assertSucceeds(getDoc(doc(adminDb, 'newsletter_subscribers', 'alice')));
+  await assertSucceeds(getDoc(doc(adminDb, 'community_campaigns', 'camp_1')));
+  await assertFails(setDoc(doc(adminDb, 'newsletter_subscribers', 'alice'), { subscribed: true }));
+  await assertFails(setDoc(doc(adminDb, 'community_campaigns', 'camp_2'), { subject: 'forged' }));
+});

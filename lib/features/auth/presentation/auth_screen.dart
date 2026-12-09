@@ -6,6 +6,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../legal/data/consent_service.dart';
+import '../../legal/models/legal_documents.dart';
+import '../../legal/presentation/legal_document_screen.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
   const AuthScreen({super.key});
@@ -26,6 +29,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   final _nameController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   bool _obscurePassword = true;
+  bool _acceptedTerms = false;
+  bool _readPrivacy = false;
+  bool _newsletterOptIn = false;
 
   late AnimationController _animCtrl;
   late Animation<double> _fadeAnim;
@@ -92,6 +98,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   Future<void> _handleEmailAuth() async {
     if (!_formKey.currentState!.validate()) return;
+    if (!_isLogin && (!_acceptedTerms || !_readPrivacy)) {
+      setState(() {
+        _errorMessage =
+            'Debes aceptar los Términos y condiciones y confirmar la lectura '
+            'de la Política de privacidad para crear tu cuenta.';
+      });
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
 
     setState(() {
@@ -141,6 +155,26 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
             });
           }
           return;
+        }
+      }
+
+      // Registrar estado local de consentimiento al crear cuenta (la autoridad
+      // definitiva reside en backend con fecha del servidor y versión).
+      if (!_isLogin) {
+        final uid = AuthService.instance.uid;
+        if (uid != null && uid.isNotEmpty) {
+          await ConsentPreferencesStore.save(
+            uid: uid,
+            state: UserConsentState(
+              termsAccepted: _acceptedTerms,
+              privacyRead: _readPrivacy,
+              termsVersion: LegalDocumentVersions.currentVersion,
+              privacyVersion: LegalDocumentVersions.currentVersion,
+              newsletterOptIn: _newsletterOptIn,
+              newsletterVersion: LegalDocumentVersions.currentVersion,
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
         }
       }
 
@@ -288,6 +322,50 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                               children: [
                                 // Botón Google
                                 _buildGoogleButton(isDark),
+                                // Casillas de consentimiento en registro (todas desmarcadas por defecto)
+                                if (!_isLogin) ...[
+                                  const SizedBox(height: 16),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_terms_checkbox'),
+                                    value: _acceptedTerms,
+                                    onChanged: (v) => setState(() {
+                                      _acceptedTerms = v ?? false;
+                                      _errorMessage = null;
+                                    }),
+                                    prefix: 'Acepto los ',
+                                    linkText: 'Términos y condiciones',
+                                    suffix: ' (obligatorio)',
+                                    docType: LegalDocumentType.terms,
+                                    subtleColor: subtleColor,
+                                  ),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_privacy_checkbox'),
+                                    value: _readPrivacy,
+                                    onChanged: (v) => setState(() {
+                                      _readPrivacy = v ?? false;
+                                      _errorMessage = null;
+                                    }),
+                                    prefix: 'He leído la ',
+                                    linkText: 'Política de privacidad',
+                                    suffix: ' (obligatorio)',
+                                    docType: LegalDocumentType.privacy,
+                                    subtleColor: subtleColor,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_newsletter_checkbox'),
+                                    value: _newsletterOptIn,
+                                    onChanged: (v) => setState(() {
+                                      _newsletterOptIn = v ?? false;
+                                    }),
+                                    prefix: 'Deseo recibir el Boletín de la comunidad ',
+                                    linkText: '(Política de comunicaciones)',
+                                    suffix: ' — opcional, sin uso de notas ni subrayados.',
+                                    docType: LegalDocumentType.communications,
+                                    subtleColor: subtleColor,
+                                  ),
+                                ],
+
                                 const SizedBox(height: 20),
 
                                 // Separador
@@ -372,6 +450,50 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                   ),
                                 ],
 
+                                // Casillas de consentimiento en registro (todas desmarcadas por defecto)
+                                if (!_isLogin) ...[
+                                  const SizedBox(height: 16),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_terms_checkbox'),
+                                    value: _acceptedTerms,
+                                    onChanged: (v) => setState(() {
+                                      _acceptedTerms = v ?? false;
+                                      _errorMessage = null;
+                                    }),
+                                    prefix: 'Acepto los ',
+                                    linkText: 'Términos y condiciones',
+                                    suffix: ' (obligatorio)',
+                                    docType: LegalDocumentType.terms,
+                                    subtleColor: subtleColor,
+                                  ),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_privacy_checkbox'),
+                                    value: _readPrivacy,
+                                    onChanged: (v) => setState(() {
+                                      _readPrivacy = v ?? false;
+                                      _errorMessage = null;
+                                    }),
+                                    prefix: 'He leído la ',
+                                    linkText: 'Política de privacidad',
+                                    suffix: ' (obligatorio)',
+                                    docType: LegalDocumentType.privacy,
+                                    subtleColor: subtleColor,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _buildConsentCheckbox(
+                                    key: const ValueKey('auth_newsletter_checkbox'),
+                                    value: _newsletterOptIn,
+                                    onChanged: (v) => setState(() {
+                                      _newsletterOptIn = v ?? false;
+                                    }),
+                                    prefix: 'Deseo recibir el Boletín de la comunidad ',
+                                    linkText: '(Política de comunicaciones)',
+                                    suffix: ' — opcional, sin uso de notas ni subrayados.',
+                                    docType: LegalDocumentType.communications,
+                                    subtleColor: subtleColor,
+                                  ),
+                                ],
+
                                 const SizedBox(height: 20),
 
                                 // Error
@@ -450,6 +572,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                 setState(() {
                                   _isLogin = !_isLogin;
                                   _errorMessage = null;
+                                  _acceptedTerms = false;
+                                  _readPrivacy = false;
+                                  _newsletterOptIn = false;
                                 });
                               },
                               child: Text(
@@ -604,6 +729,68 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildConsentCheckbox({
+    required Key key,
+    required bool value,
+    required ValueChanged<bool?> onChanged,
+    required String prefix,
+    required String linkText,
+    required String suffix,
+    required LegalDocumentType docType,
+    required Color subtleColor,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Checkbox(
+          key: key,
+          value: value,
+          onChanged: onChanged,
+          activeColor: AppTheme.primaryGold,
+          checkColor: Colors.black,
+          visualDensity: VisualDensity.compact,
+        ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  prefix,
+                  style: TextStyle(fontSize: 12, color: subtleColor),
+                ),
+                InkWell(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => LegalDocumentScreen(type: docType),
+                      ),
+                    );
+                  },
+                  child: Text(
+                    linkText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.primaryGold,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+                Text(
+                  suffix,
+                  style: TextStyle(fontSize: 12, color: subtleColor),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
