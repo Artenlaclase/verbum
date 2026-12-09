@@ -10,6 +10,7 @@ import '../../../core/services/share_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/liturgical_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
+import '../../profile/data/profile_repository.dart';
 import '../../profile/models/bookmark.dart';
 import '../../profile/models/saved_passage.dart';
 import '../models/bible_book.dart';
@@ -911,22 +912,23 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                   onPressed: () async {
                     final isCustodio = ref.read(isCustodioProvider);
                     final profileRepo = ref.read(profileRepositoryProvider);
-                    if (!isCustodio) {
-                      final existing = await profileRepo.getSavedPassages();
-                      if (existing.length >= VerbumPlanLimits.maxFreePassages) {
-                        if (dCtx.mounted) Navigator.pop(dCtx);
-                        if (mounted) {
-                          ScaffoldMessenger.of(this.context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Has alcanzado los 5 pasajes de Camino Abierto. Únete como «Custodio de la Palabra» en tu Perfil para guardar sin límite.',
-                              ),
-                              duration: Duration(seconds: 4),
+                    final maxPassages = VerbumPlanLimits.passagesLimitFor(isCustodio);
+                    final existing = await profileRepo.getSavedPassages();
+                    if (existing.length >= maxPassages) {
+                      if (dCtx.mounted) Navigator.pop(dCtx);
+                      if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              isCustodio
+                                  ? 'Has alcanzado la cuota vigente de Custodio de la Palabra ($maxPassages pasajes). Puedes organizar tu Relicario desde Perfil.'
+                                  : 'Has alcanzado la cuota de Camino Abierto ($maxPassages pasajes). Puedes organizar tu Relicario desde Perfil.',
                             ),
-                          );
-                        }
-                        return;
+                            duration: const Duration(seconds: 4),
+                          ),
+                        );
                       }
+                      return;
                     }
 
                     final passage = rangeSelection != null
@@ -955,7 +957,17 @@ class _ContinuousReaderScreenState extends ConsumerState<ContinuousReaderScreen>
                             canonicalEndKey: verse.canonicalKey,
                           );
 
-                    await profileRepo.savePassage(passage);
+                    try {
+                      await profileRepo.savePassage(passage);
+                    } on PlanLimitExceededException catch (e) {
+                      if (dCtx.mounted) Navigator.pop(dCtx);
+                      if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(content: Text(e.toString())),
+                        );
+                      }
+                      return;
+                    }
                     ref.invalidate(savedPassagesProvider);
                     ref.invalidate(readingStatsProvider);
                     if (rangeSelection != null && mounted) {

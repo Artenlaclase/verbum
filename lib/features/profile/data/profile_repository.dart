@@ -26,8 +26,12 @@ class PlanLimitExceededException implements Exception {
   const PlanLimitExceededException({required this.feature, required this.limit});
 
   @override
-  String toString() =>
-      'Has alcanzado el límite de Camino Abierto ($limit $feature).';
+  String toString() {
+    if (limit > VerbumPlanLimits.maxFreeAnnotations) {
+      return 'Has alcanzado la cuota vigente de Custodio de la Palabra ($limit $feature).';
+    }
+    return 'Has alcanzado el límite de Camino Abierto ($limit $feature).';
+  }
 }
 
 class ProfileRepository {
