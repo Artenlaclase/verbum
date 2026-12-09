@@ -282,6 +282,10 @@ class SavedPassagesScreen extends ConsumerWidget {
                                           context: context,
                                           reference: p.referenciaCompleta,
                                           text: p.textoSnapshot,
+                                          version: p.editionCode,
+                                          bookId: p.libroId,
+                                          chapter: p.capituloInicio,
+                                          verse: p.versiculoInicio,
                                         );
                                       },
                                     ),
@@ -297,10 +301,17 @@ class SavedPassagesScreen extends ConsumerWidget {
                                       visualDensity: VisualDensity.compact,
                                       onPressed: () {
                                         Clipboard.setData(ClipboardData(
-                                          text: '"${p.textoSnapshot}" (${p.referenciaCompleta} ${p.editionCode})',
+                                          text: ShareService.formatSharedPassage(
+                                            reference: p.referenciaCompleta,
+                                            text: p.textoSnapshot,
+                                            version: p.editionCode,
+                                            bookId: p.libroId,
+                                            chapter: p.capituloInicio,
+                                            verse: p.versiculoInicio,
+                                          ),
                                         ));
                                         ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(content: Text('Copiado al portapapeles')),
+                                          const SnackBar(content: Text('Pasaje copiado con enlace de Verbum')),
                                         );
                                       },
                                     ),

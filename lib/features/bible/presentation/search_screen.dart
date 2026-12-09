@@ -378,6 +378,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                                       context: context,
                                                       reference: v.referencia,
                                                       text: v.texto,
+                                                      bookId: v.libroId,
+                                                      chapter: v.capitulo,
+                                                      verse: v.numero,
                                                     );
                                                   },
                                                 ),

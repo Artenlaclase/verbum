@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/passage_deep_link.dart';
 import '../../bible/presentation/bible_screen.dart';
 import '../../bible/presentation/chapter_reader_screen.dart';
 import '../../bible/presentation/continuous_reader_screen.dart';
@@ -22,13 +23,48 @@ import 'widgets/continue_reading_card.dart';
 import 'widgets/today_liturgical_card.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({super.key});
+  final Uri? initialDeepLinkUri;
+
+  const HomeScreen({super.key, this.initialDeepLinkUri});
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  bool _handledInitialDeepLink = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _handleInitialDeepLinkIfPresent();
+    });
+  }
+
+  Future<void> _handleInitialDeepLinkIfPresent() async {
+    if (_handledInitialDeepLink || !mounted) return;
+    _handledInitialDeepLink = true;
+
+    final uri = widget.initialDeepLinkUri ?? Uri.base;
+    final link = PassageDeepLink.tryParse(uri);
+    if (link == null) return;
+
+    final bibleRepo = ref.read(bibleRepositoryProvider);
+    final book = await bibleRepo.getBookById(link.bookId);
+    if (!mounted || book == null) return;
+    if (link.chapter > book.totalCapitulos) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChapterReaderScreen(
+          book: book,
+          chapter: link.chapter,
+        ),
+      ),
+    );
+  }
   void _setTab(int index) {
     FocusManager.instance.primaryFocus?.unfocus();
     ref.read(homeTabIndexProvider.notifier).setTab(index);

@@ -421,6 +421,9 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                       context: context,
                       reference: verse.referencia,
                       text: verse.texto,
+                      bookId: verse.libroId,
+                      chapter: verse.capitulo,
+                      verse: verse.numero,
                     );
                   },
                 ),
@@ -428,10 +431,20 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                   leading: const Icon(Icons.copy_rounded),
                   title: const Text('Copiar versículo'),
                   onTap: () {
-                    Clipboard.setData(ClipboardData(text: '${verse.texto} (${verse.referencia} RVR09)'));
+                    Clipboard.setData(
+                      ClipboardData(
+                        text: ShareService.formatSharedPassage(
+                          reference: verse.referencia,
+                          text: verse.texto,
+                          bookId: verse.libroId,
+                          chapter: verse.capitulo,
+                          verse: verse.numero,
+                        ),
+                      ),
+                    );
                     Navigator.pop(ctx);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Versículo copiado al portapapeles')),
+                      const SnackBar(content: Text('Versículo copiado con enlace de Verbum')),
                     );
                   },
                 ),

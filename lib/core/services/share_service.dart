@@ -1,26 +1,62 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../config/app_config.dart';
 import '../theme/app_theme.dart';
 import '../../features/forum/presentation/forum_screen.dart';
 
 class ShareService {
   ShareService._();
 
-  /// Comparte un versículo o pasaje bíblico.
-  /// En plataformas web/móvil usa Web Share API si está disponible,
-  /// abre el diálogo fraterno con opción de copiar, compartir en redes/WhatsApp y publicar en el Foro Verbum.
+  /// Formatea un pasaje bíblico para copiar o compartir con atribución oficial
+  /// y enlace público de Verbum (nunca incluye `localhost` ni datos privados).
+  static String formatSharedPassage({
+    required String reference,
+    required String text,
+    String version = 'RVR09',
+    int? bookId,
+    int? chapter,
+    int? verse,
+  }) {
+    final cleanText = text.trim();
+    final cleanRef = reference.trim();
+    final cleanVersion = version.trim().isEmpty ? 'RVR09' : version.trim();
+    final shareUrl = AppConfig.buildPassageDeepLink(
+      bookId: bookId,
+      chapter: chapter,
+      verse: verse,
+      edition: cleanVersion,
+    );
+
+    return '«$cleanText»\n\n'
+        '— $cleanRef ($cleanVersion)\n'
+        '${AppConfig.shareBrandLine}\n'
+        '$shareUrl';
+  }
+
+  /// Comparte un versículo o pasaje bíblico con formato editorial y enlace público.
   static Future<void> shareVerse({
     required BuildContext context,
     required String reference,
     required String text,
     String version = 'RVR09',
+    int? bookId,
+    int? chapter,
+    int? verse,
   }) async {
-    final shareText = '«$text»\n\n— $reference ($version)\nCompartido desde Verbum: Sagrada Escritura y Liturgia';
+    final shareText = formatSharedPassage(
+      reference: reference,
+      text: text,
+      version: version,
+      bookId: bookId,
+      chapter: chapter,
+      verse: verse,
+    );
 
     _showShareModal(
       context: context,
       reference: reference,
       text: text,
+      version: version,
       fullFormattedText: shareText,
     );
   }
@@ -29,9 +65,11 @@ class ShareService {
     required BuildContext context,
     required String reference,
     required String text,
+    required String version,
     required String fullFormattedText,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final gold = isDark ? AppTheme.primaryGold : AppTheme.lightGold;
 
     showModalBottomSheet(
       context: context,
@@ -54,10 +92,10 @@ class ShareService {
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: AppTheme.primaryGold.withValues(alpha: 0.15),
+                            color: gold.withValues(alpha: 0.15),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(Icons.share_rounded, color: AppTheme.primaryGold, size: 20),
+                          child: Icon(Icons.share_rounded, color: gold, size: 20),
                         ),
                         const SizedBox(width: 10),
                         const Text(
@@ -79,10 +117,10 @@ class ShareService {
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E2128) : const Color(0xFFFBF8F2),
+                    color: isDark ? AppTheme.darkSurface : AppTheme.lightSurface,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: AppTheme.primaryGold.withValues(alpha: 0.35),
+                      color: gold.withValues(alpha: 0.35),
                       width: 1.2,
                     ),
                   ),
@@ -90,9 +128,9 @@ class ShareService {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        reference,
-                        style: const TextStyle(
-                          color: AppTheme.primaryGold,
+                        '$reference ($version)',
+                        style: TextStyle(
+                          color: gold,
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
                         ),
@@ -102,11 +140,18 @@ class ShareService {
                         '«$text»',
                         maxLines: 4,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          height: 1.45,
-                          fontStyle: FontStyle.italic,
-                          color: isDark ? Colors.white70 : Colors.black87,
+                        style: AppTheme.scriptureStyle(
+                          fontSize: 14,
+                          height: 1.5,
+                          color: isDark ? AppTheme.ivoryText : AppTheme.lightInk,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '${AppConfig.shareBrandLine} · ${AppConfig.publicDisplayHost}',
+                        style: AppTheme.uiStyle(
+                          fontSize: 11,
+                          color: isDark ? AppTheme.mutedIvory : AppTheme.lightMutedInk,
                         ),
                       ),
                     ],
@@ -123,13 +168,13 @@ class ShareService {
                       context: ctx,
                       icon: Icons.copy_rounded,
                       label: 'Copiar',
-                      color: AppTheme.primaryGold,
+                      color: gold,
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: fullFormattedText));
                         Navigator.pop(ctx);
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Pasaje copiado con formato al portapapeles'),
+                            content: Text('Pasaje copiado con enlace de Verbum'),
                             behavior: SnackBarBehavior.floating,
                           ),
                         );
@@ -147,7 +192,7 @@ class ShareService {
                         Clipboard.setData(ClipboardData(text: fullFormattedText));
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Copiado para WhatsApp: pégalo en tu chat favorito'),
+                            content: Text('Copiado para WhatsApp con enlace público de Verbum'),
                             behavior: SnackBarBehavior.floating,
                           ),
                         );
@@ -167,7 +212,7 @@ class ShareService {
                           MaterialPageRoute(
                             builder: (_) => ForumScreen(
                               initialTitle: 'Reflexión sobre $reference',
-                              initialContent: '«$text» — $reference',
+                              initialContent: '«$text» — $reference ($version)',
                               initialCategory: 'Reflexión',
                             ),
                           ),
@@ -221,4 +266,3 @@ class ShareService {
     );
   }
 }
-
