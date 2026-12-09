@@ -580,16 +580,24 @@ class FirestoreSyncService {
           }
           continue;
         }
-        final passage = SavedPassage.fromMap(data);
-        if (etiqueta != null &&
-            etiqueta != 'Todos' &&
-            passage.etiqueta != etiqueta) {
-          continue;
+        try {
+          final passage = SavedPassage.fromMap(data);
+          if (etiqueta != null &&
+              etiqueta != 'Todos' &&
+              passage.etiqueta != etiqueta) {
+            continue;
+          }
+          if (normEdition != null && passage.editionCode != normEdition) {
+            continue;
+          }
+          list.add(passage);
+        } catch (e) {
+          // R10: aislar error por documento sin abortar el resto ni modificar/eliminar el documento remoto
+          debugPrint(
+            'FirestoreSyncService getSavedPassages documento incompatible omitido '
+            '(uid=$_uid, docId=${docId.isEmpty ? '<sin_id>' : docId}): $e',
+          );
         }
-        if (normEdition != null && passage.editionCode != normEdition) {
-          continue;
-        }
-        list.add(passage);
       }
       list.sort((a, b) => b.fechaGuardado.compareTo(a.fechaGuardado));
       return list;
@@ -597,6 +605,31 @@ class FirestoreSyncService {
       debugPrint('FirestoreSyncService getSavedPassages: $e');
     }
     return [];
+  }
+
+  /// Cuenta todos los pasajes activos (no eliminados ni con tombstone) en Firestore,
+  /// incluyendo documentos con esquema incompatible para impedir que se eluda la
+  /// cuota gratuita (R10).
+  Future<int> getActivePassagesCount({Duration? timeout}) async {
+    if (!_hasUser) return 0;
+    try {
+      final deletedIds = await _getDeletedPassageIds();
+      final effectiveTimeout = timeout ?? _timeout;
+      final docs = await _readCollectionDocs('passages').timeout(effectiveTimeout);
+      int count = 0;
+      for (final data in docs) {
+        final docId = (data['remote_id'] as String?) ?? '';
+        if (data['deleted'] == true ||
+            (docId.isNotEmpty && deletedIds.contains(docId))) {
+          continue;
+        }
+        count++;
+      }
+      return count;
+    } catch (e) {
+      debugPrint('FirestoreSyncService getActivePassagesCount: $e');
+      rethrow;
+    }
   }
 
   /// Localiza pasajes guardados en Firestore cuya referencia canónica o rango incluya [canonicalKey].

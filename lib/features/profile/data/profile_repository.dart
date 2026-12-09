@@ -359,12 +359,13 @@ class ProfileRepository {
 
   /// Hidrata la caché local Web (`passagesPrefsKeyForUid`) con el snapshot
   /// reconciliado para que lecturas y validaciones offline dispongan del estado completo.
+  /// Nunca sobrescribe una caché válida con una lista vacía ante errores de lectura (R10).
   Future<void> _hydratePassagesWebCache(
     List<SavedPassage> passages, {
     required String? uid,
   }) async {
     final cleanUid = uid?.trim();
-    if (cleanUid == null || cleanUid.isEmpty) return;
+    if (cleanUid == null || cleanUid.isEmpty || passages.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final encoded =
@@ -373,6 +374,36 @@ class ProfileRepository {
     } catch (e) {
       debugPrint('ProfileRepository _hydratePassagesWebCache warning: $e');
     }
+  }
+
+  Future<int> _countIncompatibleLocalPassages(
+    String? uid,
+    Set<String> deletedIds,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final scopedKey = (uid != null && uid.isNotEmpty)
+        ? passagesPrefsKeyForUid(uid)
+        : 'verbum_saved_passages';
+    final rawList = prefs.getStringList(scopedKey) ?? const <String>[];
+    int invalidCount = 0;
+    for (final str in rawList) {
+      try {
+        final decoded = jsonDecode(str);
+        if (decoded is! Map<String, dynamic>) {
+          invalidCount++;
+          continue;
+        }
+        final rid = (decoded['remote_id'] as String?)?.trim() ?? '';
+        if (decoded['deleted'] == true ||
+            (rid.isNotEmpty && deletedIds.contains(rid))) {
+          continue;
+        }
+        SavedPassage.fromMap(decoded);
+      } catch (_) {
+        invalidCount++;
+      }
+    }
+    return invalidCount;
   }
 
   Future<List<SavedPassage>> _getLocalSavedPassages({
@@ -386,7 +417,7 @@ class ProfileRepository {
         ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
         : const <String>{};
 
-    // 1. SQLite (cuando hay base local disponible)
+    // 1. SQLite (cuando hay base local disponible, aislando errores por fila)
     final db = await _getDatabase();
     if (db != null) {
       try {
@@ -396,10 +427,20 @@ class ProfileRepository {
           orderBy: 'fecha_guardado DESC, id DESC',
         );
         if (rows.isNotEmpty) {
-          final passages = rows
-              .map((m) => SavedPassage.fromMap(m))
-              .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
-              .toList();
+          final passages = <SavedPassage>[];
+          for (final m in rows) {
+            try {
+              final p = SavedPassage.fromMap(m);
+              if (p.remoteId == null || !deletedIds.contains(p.remoteId)) {
+                passages.add(p);
+              }
+            } catch (e) {
+              debugPrint(
+                'ProfileRepository getSavedPassages fila SQLite incompatible omitida '
+                '(id=${m['id']}, remote_id=${m['remote_id']}): $e',
+              );
+            }
+          }
           return _applyPendingPassageQueueOverlay(
             passages,
             uid: uid,
@@ -413,7 +454,7 @@ class ProfileRepository {
       }
     }
 
-    // 2. Respaldo local Web (SharedPreferences aislado por UID)
+    // 2. Respaldo local Web (SharedPreferences aislado por UID y por entrada)
     final scopedKey = (uid != null && uid.isNotEmpty)
         ? passagesPrefsKeyForUid(uid)
         : 'verbum_saved_passages';
@@ -422,10 +463,21 @@ class ProfileRepository {
         ((uid != null && uid.isNotEmpty)
             ? (prefs.getStringList('verbum_saved_passages') ?? const <String>[])
             : const <String>[]);
-    final passages = listJson
-        .map((str) => SavedPassage.fromMap(jsonDecode(str) as Map<String, dynamic>))
-        .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
-        .toList();
+    final passages = <SavedPassage>[];
+    for (final str in listJson) {
+      try {
+        final map = jsonDecode(str) as Map<String, dynamic>;
+        final p = SavedPassage.fromMap(map);
+        if (p.remoteId == null || !deletedIds.contains(p.remoteId)) {
+          passages.add(p);
+        }
+      } catch (e) {
+        debugPrint(
+          'ProfileRepository getSavedPassages entrada Web incompatible omitida '
+          '(uid=$uid): $e',
+        );
+      }
+    }
 
     return _applyPendingPassageQueueOverlay(
       passages,
@@ -567,14 +619,20 @@ class ProfileRepository {
         entitlement = UserEntitlement.caminoAbierto();
       }
       if (!entitlement.isCustodio) {
-        var currentCount = existing.length;
-        if (currentCount == 0 && !(await _hasPendingPassageOps(_currentUid))) {
+        final uid = _currentUid;
+        final deletedIds = (uid != null && uid.isNotEmpty)
+            ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
+            : const <String>{};
+        var currentCount = existing.length +
+            await _countIncompatibleLocalPassages(uid, deletedIds);
+        if (currentCount < VerbumPlanLimits.maxFreePassages &&
+            !(await _hasPendingPassageOps(uid))) {
           try {
-            final cloudPassages = await _firestore
-                .getSavedPassages()
-                .timeout(_entitlementTimeout);
-            if (cloudPassages.length > currentCount) {
-              currentCount = cloudPassages.length;
+            final cloudActiveCount = await _firestore.getActivePassagesCount(
+              timeout: _entitlementTimeout,
+            );
+            if (cloudActiveCount > currentCount) {
+              currentCount = cloudActiveCount;
             }
           } catch (e) {
             debugPrint('ProfileRepository savePassage cloud count warning: $e');
