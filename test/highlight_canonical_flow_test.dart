@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show SemanticsFlag;
+import 'dart:ui' show Tristate;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -352,8 +352,8 @@ void main() {
         // Amarillo debe estar seleccionado (Salmos 101:1), Verde NO (Proverbios 1:1)
         final yellowNode = tester.getSemantics(find.bySemanticsLabel('Subrayar en Amarillo'));
         final greenNode = tester.getSemantics(find.bySemanticsLabel('Subrayar en Verde'));
-        expect(yellowNode.getSemanticsData().hasFlag(SemanticsFlag.isSelected), isTrue);
-        expect(greenNode.getSemanticsData().hasFlag(SemanticsFlag.isSelected), isFalse);
+        expect(yellowNode.getSemanticsData().flagsCollection.isSelected, Tristate.isTrue);
+        expect(greenNode.getSemanticsData().flagsCollection.isSelected, isNot(Tristate.isTrue));
 
         // Opción explícita de eliminación independiente visible
         expect(find.text('Quitar subrayado'), findsOneWidget);

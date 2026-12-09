@@ -1,4 +1,3 @@
-import 'dart:ui' show SemanticsFlag;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -83,7 +82,7 @@ void main() {
         final semNode = tester.getSemantics(nodeFinder);
         final data = semNode.getSemanticsData();
         expect(
-          data.hasFlag(SemanticsFlag.isButton),
+          data.flagsCollection.isButton,
           isTrue,
           reason: '"$label" debe exponerse como botón accesible',
         );

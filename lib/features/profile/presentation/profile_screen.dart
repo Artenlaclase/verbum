@@ -489,6 +489,7 @@ class ProfileScreen extends ConsumerWidget {
                       final updated = profile.copyWith(avatar: a);
                       await ref.read(profileRepositoryProvider).updateProfile(updated);
                       ref.invalidate(userProfileProvider);
+                      if (!ctx.mounted) return;
                       Navigator.pop(ctx);
                     },
                     borderRadius: BorderRadius.circular(30),
@@ -532,6 +533,7 @@ class ProfileScreen extends ConsumerWidget {
                   await ref.read(profileRepositoryProvider).updateProfile(updated);
                   ref.invalidate(userProfileProvider);
                 }
+                if (!ctx.mounted) return;
                 Navigator.pop(ctx);
               },
               child: const Text('Guardar'),

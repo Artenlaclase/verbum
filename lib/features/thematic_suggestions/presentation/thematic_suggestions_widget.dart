@@ -209,7 +209,7 @@ class _ThematicSuggestionsWidgetState
                     right: _canScrollRight ? 34 : 0,
                   ),
                   itemCount: ThematicCategoryType.values.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
                   itemBuilder: (context, index) {
                     final cat = ThematicCategoryType.values[index];
                     final isSelected = cat == _selectedCategory;
