@@ -215,12 +215,61 @@ export class CommunicationsBackendService {
   }
 
   /**
+   * 1b. Verifica desde backend si un usuario (incluso registrado directamente en Firebase Auth)
+   *     posee consentimiento legal vigente registrado en el servidor.
+   */
+  async getLegalConsentStatus({ uid }) {
+    if (!uid || typeof uid !== 'string') throw new Error('uid autenticado requerido');
+    const snap = await this.db.doc(`users/${uid}/legal_consents/current`).get();
+    if (!snap.exists) {
+      return {
+        uid,
+        hasValidConsent: false,
+        requiresLegalConsent: true,
+        documentsVersion: null,
+        requiredVersion: CURRENT_LEGAL_VERSION,
+      };
+    }
+    const data = snap.data() ?? {};
+    const valid =
+      data.acceptedTerms === true &&
+      data.readPrivacy === true &&
+      data.documentsVersion === CURRENT_LEGAL_VERSION;
+    return {
+      uid,
+      hasValidConsent: valid,
+      requiresLegalConsent: !valid,
+      documentsVersion: data.documentsVersion ?? null,
+      requiredVersion: CURRENT_LEGAL_VERSION,
+      serverTimestamp: data.serverTimestamp ?? null,
+    };
+  }
+
+  async assertLegalConsentRecorded({ uid }) {
+    const status = await this.getLegalConsentStatus({ uid });
+    if (!status.hasValidConsent) {
+      const err = new Error(
+        'Consentimiento legal vigente no registrado en backend (Términos y Política de privacidad obligatorios).',
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+    return status;
+  }
+
+  /**
    * 2. Activa o revoca el Boletín voluntario para un usuario autenticado.
    */
-  async updateNewsletterPreference({ uid, email, subscribed }) {
+  async updateNewsletterPreference({ uid, email, emailVerified = true, subscribed }) {
     if (!uid) throw new Error('uid requerido');
-    const now = this.nowProvider().toISOString();
     const optIn = subscribed === true;
+    if (optIn) {
+      await this.assertLegalConsentRecorded({ uid });
+      if (emailVerified !== true) {
+        throw new Error('Debes verificar tu correo electrónico antes de suscribirte al boletín.');
+      }
+    }
+    const now = this.nowProvider().toISOString();
     const auditId = `comm_${this.nowProvider().getTime()}_${randomUUID().slice(0, 8)}`;
 
     await this.db.runTransaction(async (tx) => {
@@ -452,9 +501,14 @@ export class CommunicationsBackendService {
 
   /**
    * 8. Ejecuta y audita el cierre efectivo de una solicitud de eliminación de cuenta
-   *    (solo administrador autorizado, cumplimiento Ley 19.628 / 21.719).
+   *    (solo administrador autorizado, cumplimiento Ley 19.628 / 21.719):
+   *    - Revoca sesiones activas en Firebase Auth (`revokeRefreshTokens`).
+   *    - Elimina datos personales privados (`notes`, `highlights`, `passages`, `history`, `bookmarks`, perfil).
+   *    - Anonimiza suscripciones y ticket de solicitud.
+   *    - Conserva exclusivamente registros de retención legal/contable (`consent_audit_logs`, `admin_audit_logs`, `transactions`).
+   *    - Elimina el usuario en Firebase Auth (`deleteUser`).
    */
-  async completeAccountDeletion({ actor, uid, authorizationRef = '' }) {
+  async completeAccountDeletion({ actor, uid, authorizationRef = '', auth = null }) {
     this._assertAdmin(actor);
     if (!uid) throw new Error('uid objetivo requerido');
     if (!authorizationRef || authorizationRef.trim().length < 4) {
@@ -470,6 +524,38 @@ export class CommunicationsBackendService {
     const now = this.nowProvider().toISOString();
     const auditId = `deldone_${this.nowProvider().getTime()}_${randomUUID().slice(0, 8)}`;
 
+    // 1. Revocar sesiones activas en Firebase Auth antes de purgar datos
+    let authTokensRevoked = false;
+    let authUserDeleted = false;
+    if (auth && typeof auth.revokeRefreshTokens === 'function') {
+      try {
+        await auth.revokeRefreshTokens(uid);
+        authTokensRevoked = true;
+      } catch (e) {
+        if (e?.code !== 'auth/user-not-found') throw e;
+      }
+    }
+
+    // 2. Eliminar subcolecciones personales privadas (nunca tocar transactions ni audit logs)
+    const purgedCollections = {};
+    const personalSubcollections = ['notes', 'highlights', 'passages', 'history', 'bookmarks'];
+    if (typeof this.db.collection === 'function') {
+      for (const sub of personalSubcollections) {
+        const snap = await this.db.collection(`users/${uid}/${sub}`).get();
+        let count = 0;
+        for (const docSnap of snap.docs) {
+          await docSnap.ref.delete();
+          count++;
+        }
+        purgedCollections[sub] = count;
+      }
+      const userDocRef = this.db.doc(`users/${uid}`);
+      if (typeof userDocRef.delete === 'function') {
+        await userDocRef.delete();
+      }
+    }
+
+    // 3. Anonimizar ticket/comunicaciones y registrar constancia atómica
     await this.db.runTransaction(async (tx) => {
       tx.set(
         reqRef,
@@ -480,6 +566,8 @@ export class CommunicationsBackendService {
           completedAt: now,
           completedBy: actor.uid,
           authorizationRef: authorizationRef.trim(),
+          authTokensRevoked,
+          purgedCollections,
         },
         { merge: true },
       );
@@ -526,6 +614,24 @@ export class CommunicationsBackendService {
       });
     });
 
-    return { uid, status: 'completed', completedAt: now, auditId };
+    // 4. Eliminar definitivamente la cuenta en Firebase Auth
+    if (auth && typeof auth.deleteUser === 'function') {
+      try {
+        await auth.deleteUser(uid);
+        authUserDeleted = true;
+      } catch (e) {
+        if (e?.code !== 'auth/user-not-found') throw e;
+      }
+    }
+
+    return {
+      uid,
+      status: 'completed',
+      completedAt: now,
+      auditId,
+      authTokensRevoked,
+      authUserDeleted,
+      purgedCollections,
+    };
   }
 }

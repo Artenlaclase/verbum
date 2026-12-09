@@ -163,6 +163,20 @@ export const adminModerateForumReport = onRequest({ cors: true }, async (req, re
   }
 });
 
+export const getMyLegalConsentStatus = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'GET') {
+    res.status(405).json({ error: 'Método no permitido' });
+    return;
+  }
+  try {
+    const user = await requireAuthenticatedUser(req);
+    const result = await communicationsService.getLegalConsentStatus({ uid: user.uid });
+    res.status(200).json(result);
+  } catch (e) {
+    res.status(e.statusCode ?? 400).json({ error: e.message });
+  }
+});
+
 export const recordLegalConsent = onRequest({ cors: true }, async (req, res) => {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Método no permitido' });

@@ -19,7 +19,12 @@ ULTIMOS_CAMBIOS.md
 AUDITORIA_SEGURIDAD_Y_REVISION_EXHAUSTIVA.md
 REGISTRO_CAMBIOS.md
 docs/
-docs/audit/
+*.bak
+.env
+.env.*
+*service-account*.json
+*credentials*.json
+emulator_backup*
 functions/node_modules/
 test/firestore_rules/node_modules/
 firebase-debug.log
