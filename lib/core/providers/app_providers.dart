@@ -70,6 +70,14 @@ final isCustodioProvider = Provider<bool>((ref) {
   return entitlement?.isCustodio ?? false;
 });
 
+// Historial de aportes (solo lectura desde `users/{uid}/transactions`)
+final userTransactionsProvider =
+    StreamProvider<List<CollaborationTransaction>>((ref) {
+  final authUser = ref.watch(authStateProvider).asData?.value;
+  final service = ref.watch(entitlementServiceProvider);
+  return service.watchTransactions(authUser?.uid);
+});
+
 // Proveedor de estadísticas del perfil (se actualiza automáticamente al iniciar/cerrar sesión)
 final readingStatsProvider = FutureProvider<Map<String, dynamic>>((ref) async {
   ref.watch(authStateProvider);

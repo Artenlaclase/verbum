@@ -121,12 +121,15 @@ abstract class FlowGatewayContract {
   bool get isLiveCheckoutEnabled;
 
   /// Solicita al backend una URL de checkout en Flow.cl.
-  /// En Etapa 3A permanece inactivo y nunca ejecuta cobros reales.
+  /// En Etapa 4 (entorno de pruebas) permanece sin cobros reales activos.
   Future<Uri> createCheckoutSession(FlowCheckoutIntent intent);
+
+  /// Solicita al backend programar la cancelación al cierre del período vigente.
+  Future<void> cancelCollaboration({required String uid});
 }
 
-/// Implementación segura inactiva para Etapa 3A: garantiza que no existan cobros reales
-/// ni modificaciones de permisos desde el cliente.
+/// Implementación segura inactiva para cobros reales: garantiza que no existan
+/// cobros reales ni modificaciones de permisos desde el cliente Flutter.
 class InactiveFlowGateway implements FlowGatewayContract {
   const InactiveFlowGateway();
 
@@ -137,6 +140,13 @@ class InactiveFlowGateway implements FlowGatewayContract {
   Future<Uri> createCheckoutSession(FlowCheckoutIntent intent) async {
     throw StateError(
       'Los aportes mediante Flow.cl están en preparación y aún no se encuentran activos.',
+    );
+  }
+
+  @override
+  Future<void> cancelCollaboration({required String uid}) async {
+    throw StateError(
+      'La cancelación en línea mediante Flow.cl estará disponible al habilitar la pasarela.',
     );
   }
 }

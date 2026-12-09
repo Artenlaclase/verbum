@@ -26,7 +26,13 @@ class UserEntitlement {
   final EntitlementStatus status;
   final String source;
   final String? organizationId;
+  final String? planId;
+  final String? subscriptionId;
+  final int? amountClp;
+  final String currency;
+  final bool cancelAtPeriodEnd;
   final DateTime? validUntil;
+  final DateTime? graceUntil;
   final DateTime? updatedAt;
 
   const UserEntitlement({
@@ -34,7 +40,13 @@ class UserEntitlement {
     required this.status,
     this.source = 'default',
     this.organizationId,
+    this.planId,
+    this.subscriptionId,
+    this.amountClp,
+    this.currency = 'CLP',
+    this.cancelAtPeriodEnd = false,
     this.validUntil,
+    this.graceUntil,
     this.updatedAt,
   });
 
@@ -45,16 +57,23 @@ class UserEntitlement {
       );
 
   /// Evalúa si el usuario posee permisos vigentes en el instante [now].
+  /// Durante `gracePeriod` conserva acceso hasta `graceUntil ?? validUntil`.
   bool isCustodioAt(DateTime now) {
     if (tier == VerbumTier.caminoAbierto) return false;
-    if (status != EntitlementStatus.active &&
-        status != EntitlementStatus.gracePeriod) {
-      return false;
+    if (status == EntitlementStatus.active) {
+      if (validUntil != null && !validUntil!.isAfter(now)) {
+        return false;
+      }
+      return true;
     }
-    if (validUntil != null && !validUntil!.isAfter(now)) {
-      return false;
+    if (status == EntitlementStatus.gracePeriod) {
+      final deadline = graceUntil ?? validUntil;
+      if (deadline != null && !deadline.isAfter(now)) {
+        return false;
+      }
+      return true;
     }
-    return true;
+    return false;
   }
 
   /// Indica si el usuario cuenta con beneficios activos de Custodio de la Palabra
@@ -91,8 +110,58 @@ class UserEntitlement {
       status: status,
       source: map['source'] as String? ?? 'backend',
       organizationId: map['organizationId'] as String?,
+      planId: map['planId'] as String?,
+      subscriptionId: map['subscriptionId'] as String?,
+      amountClp: (map['amountClp'] as num?)?.toInt(),
+      currency: map['currency'] as String? ?? 'CLP',
+      cancelAtPeriodEnd: map['cancelAtPeriodEnd'] == true,
       validUntil: parseDate(map['validUntil']),
+      graceUntil: parseDate(map['graceUntil']),
       updatedAt: parseDate(map['updatedAt']),
+    );
+  }
+}
+
+/// Registro de solo lectura de una transacción de colaboración (`users/{uid}/transactions/{txId}`).
+/// Nunca contiene datos de tarjetas ni secretos.
+class CollaborationTransaction {
+  final String id;
+  final String planId;
+  final int amountClp;
+  final String currency;
+  final String status; // pending | paid | rejected | annulled
+  final String provider;
+  final DateTime? createdAt;
+  final DateTime? periodEnd;
+
+  const CollaborationTransaction({
+    required this.id,
+    required this.planId,
+    required this.amountClp,
+    this.currency = 'CLP',
+    required this.status,
+    required this.provider,
+    this.createdAt,
+    this.periodEnd,
+  });
+
+  factory CollaborationTransaction.fromMap(String id, Map<String, dynamic> map) {
+    DateTime? parseDate(dynamic raw) {
+      if (raw == null) return null;
+      if (raw is Timestamp) return raw.toDate();
+      if (raw is String) return DateTime.tryParse(raw);
+      return null;
+    }
+
+    return CollaborationTransaction(
+      id: (map['id'] as String?) ?? id,
+      planId: (map['planId'] as String?) ?? 'custodio_monthly_clp',
+      amountClp: (map['amountClp'] as num?)?.toInt() ?? 0,
+      currency: (map['currency'] as String?) ?? 'CLP',
+      status: (map['status'] as String?) ?? 'pending',
+      provider: (map['provider'] as String?) ?? 'flow_sandbox',
+      createdAt: parseDate(map['createdAt']),
+      periodEnd: parseDate(map['periodEnd']),
     );
   }
 }
@@ -196,6 +265,40 @@ class EntitlementService {
         },
       ),
     );
+  }
+
+  /// Observa el historial de aportes del usuario en `users/{uid}/transactions` (solo lectura).
+  Stream<List<CollaborationTransaction>> watchTransactions(String? uid) {
+    if (uid == null || uid.isEmpty) {
+      return Stream.value(const <CollaborationTransaction>[]);
+    }
+
+    return _db
+        .collection('users')
+        .doc(uid)
+        .collection('transactions')
+        .orderBy('createdAt', descending: true)
+        .limit(25)
+        .snapshots()
+        .map((snap) {
+          final items = <CollaborationTransaction>[];
+          for (final doc in snap.docs) {
+            try {
+              items.add(CollaborationTransaction.fromMap(doc.id, doc.data()));
+            } catch (_) {}
+          }
+          return items;
+        })
+        .transform(
+          StreamTransformer<List<CollaborationTransaction>,
+              List<CollaborationTransaction>>.fromHandlers(
+            handleData: (data, sink) => sink.add(data),
+            handleError: (error, stackTrace, sink) {
+              debugPrint('EntitlementService watchTransactions fallback: $error');
+              sink.add(const <CollaborationTransaction>[]);
+            },
+          ),
+        );
   }
 
   /// Consulta puntual del estado de permisos aplicando la regla de autoridad inequívoca.
