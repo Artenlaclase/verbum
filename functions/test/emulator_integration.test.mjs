@@ -185,12 +185,14 @@ test('E5.2 Integración real Firestore Emulator (demo-verbum): idempotencia conc
       uid,
     });
 
-    // 1. Idempotencia concurrente real: 2 llamadas simultáneas con misma idempotencyKey
+    // 1. Idempotencia concurrente real: 2 llamadas simultáneas con misma idempotencyKey (mensual con consentimiento)
     const [r1, r2] = await Promise.all([
       collab.createContribution({
         uid,
         email: 'synth.e5@demo.verbum',
-        planId: 'custodio_monthly_clp',
+        frequency: 'monthly_recurring',
+        amountClp: 5980,
+        recurringConsent: true,
         idempotencyKey: 'concurrent_key_1',
         returnUrl: 'https://verbum-v1.vercel.app/',
         confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
@@ -198,7 +200,9 @@ test('E5.2 Integración real Firestore Emulator (demo-verbum): idempotencia conc
       collab.createContribution({
         uid,
         email: 'synth.e5@demo.verbum',
-        planId: 'custodio_monthly_clp',
+        frequency: 'monthly_recurring',
+        amountClp: 5980,
+        recurringConsent: true,
         idempotencyKey: 'concurrent_key_1',
         returnUrl: 'https://verbum-v1.vercel.app/',
         confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
@@ -222,7 +226,6 @@ test('E5.2 Integración real Firestore Emulator (demo-verbum): idempotencia conc
     // 3. Renovación recurrente exitosa
     const renewed = await collab.processRenewal({
       uid,
-      planId: 'custodio_monthly_clp',
       renewalEventId: `ren_${Date.now()}`,
       paid: true,
     });
@@ -266,12 +269,13 @@ test('E5.2 Integración real Firestore Emulator (demo-verbum): idempotencia conc
       /Motivo verificable obligatorio/,
     );
 
-    // Admin con autorización verificable activa y registra auditoría inmutable en Emulator real
+    // Admin con autorización verificable activa y registra auditoría atómica inmutable en Emulator real
     const granted = await admin.setCustodioEntitlementWithAudit({
       actor: { uid: 'admin_1', role: 'admin' },
       targetUid: uid,
       action: 'grant',
-      planId: 'custodio_annual_clp',
+      amountClp: 8970,
+      frequency: 'one_time',
       reason: 'Verificación de comprobante manual de prueba',
       authorizationRef: 'ACTA-E5-2026',
     });

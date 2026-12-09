@@ -14,6 +14,7 @@ import '../../collaboration/models/collaboration_config.dart';
 import '../../collaboration/presentation/about_verbum_screen.dart';
 import '../../collaboration/presentation/collaboration_screen.dart';
 import 'my_notes_screen.dart';
+import 'organize_relicario_screen.dart';
 import '../../forum/presentation/forum_screen.dart';
 import '../models/user_profile.dart';
 
@@ -851,7 +852,8 @@ class ProfileScreen extends ConsumerWidget {
                 const SizedBox(height: 6),
                 Text(
                   isCustodio
-                      ? 'Gracias por sostener Verbum. Tu Relicario no tiene cuotas de pasajes ni anotaciones.'
+                      ? 'Relicario ampliado (Custodio): $savedCount/${VerbumPlanLimits.maxCustodioPassages} pasajes · '
+                          '$notesCount/${VerbumPlanLimits.maxCustodioAnnotations} anotaciones.'
                       : 'Relicario en Camino Abierto: $savedCount/${VerbumPlanLimits.maxFreePassages} pasajes · '
                           '$notesCount/${VerbumPlanLimits.maxFreeAnnotations} anotaciones.',
                   style: AppTheme.uiStyle(
@@ -862,6 +864,27 @@ class ProfileScreen extends ConsumerWidget {
                 ),
               ],
             ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.inventory_2_outlined, color: sage),
+            title: const Text(
+              'Organizar mi Relicario',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'Conservar, archivar o exportar tus pasajes y anotaciones',
+              style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const OrganizeRelicarioScreen(),
+                ),
+              );
+            },
           ),
           const Divider(height: 1),
           ListTile(

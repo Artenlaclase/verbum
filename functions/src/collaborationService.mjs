@@ -1,14 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { addDays, GRACE_PERIOD_DAYS, validatePlanAndAmount } from './plans.mjs';
+import {
+  addDays,
+  CONTRIBUTION_DURATION_DAYS,
+  GRACE_PERIOD_DAYS,
+  MIN_CONTRIBUTION_CLP,
+  RELICARIO_QUOTAS,
+  validateConfirmedOrderAmount,
+  validateContributionRequest,
+} from './plans.mjs';
 
 /**
- * Servicio backend (Admin SDK) para gestionar el ciclo de vida completo de
- * colaboraciones recurrentes «Custodio de la Palabra»:
- * - Creación idempotente de orden de aporte (sin guardar tarjetas ni secretos).
- * - Confirmación verificada por webhook (activando `users/{uid}/entitlements/current`
- *   exclusivamente desde backend).
- * - Renovación, periodo de gracia de 5 días, cancelación y vencimiento.
- * - Conservación íntegra de datos personales del usuario al vencer.
+ * Servicio backend (Admin SDK) — Etapa 5.1 (Modelo «Un Café» y Relicario Ampliado).
+ *
+ * - Aporte único (30 días, sin renovación) por defecto; aporte mensual solo con consentimiento.
+ * - Importes variables >= $2.990 CLP (1, 2, 3 cafés o personalizado) con beneficios idénticos.
+ * - Cuotas de Relicario validadas en servidor: 5/10 (Camino Abierto) y 50/100 (Custodio).
+ * - Idempotencia concurrente, confirmación verificada por Flow, 5 días de gracia (mensual)
+ *   y conservación íntegra de datos personales al vencer.
  */
 export class CollaborationBackendService {
   constructor({ db, flowProvider, nowProvider = () => new Date() }) {
@@ -41,12 +49,15 @@ export class CollaborationBackendService {
   }
 
   /**
-   * 1. Crea una orden de colaboración de forma idempotente y validando importe en servidor.
+   * 1. Crea una orden de colaboración «Un Café» de forma idempotente y segura ante concurrencia.
+   * Por defecto usa `frequency = 'one_time'` ($2.990 CLP, 30 días, sin renovación).
    */
   async createContribution({
     uid,
     email,
-    planId,
+    frequency = 'one_time',
+    amountClp = MIN_CONTRIBUTION_CLP,
+    recurringConsent = false,
     idempotencyKey,
     returnUrl,
     confirmationUrl,
@@ -61,37 +72,35 @@ export class CollaborationBackendService {
       throw new Error('idempotencyKey es obligatorio para prevenir duplicados');
     }
 
-    const plan = validatePlanAndAmount({ planId });
+    const validated = validateContributionRequest({
+      frequency,
+      amountClp,
+      currency: 'CLP',
+      recurringConsent,
+    });
     const lockKey = `${uid}_${idempotencyKey}`;
 
-    // Protección contra concurrencia simultánea con la misma idempotencyKey
     if (this._inFlightIdempotency.has(lockKey)) {
       const firstResult = await this._inFlightIdempotency.get(lockKey);
-      return {
-        ...firstResult,
-        idempotentReplay: true,
-      };
+      return { ...firstResult, idempotentReplay: true };
     }
 
     const workPromise = (async () => {
       const idemRef = this._idempotencyRef(uid, idempotencyKey);
       const existingIdem = await idemRef.get();
       if (existingIdem.exists) {
-        const prev = existingIdem.data();
-        return {
-          ...prev,
-          idempotentReplay: true,
-        };
+        return { ...existingIdem.data(), idempotentReplay: true };
       }
 
       const now = this.nowProvider();
-      const commerceOrder = `VBM-${plan.id === 'custodio_annual_clp' ? 'A' : 'M'}-${randomUUID().slice(0, 12).toUpperCase()}`;
+      const prefix = validated.frequency === 'monthly_recurring' ? 'M' : 'U';
+      const commerceOrder = `VBM-${prefix}-${randomUUID().slice(0, 12).toUpperCase()}`;
 
       const flowRes = await this.flowProvider.createPayment({
         commerceOrder,
-        subject: plan.label,
-        amount: plan.amountClp,
-        currency: plan.currency,
+        subject: `Verbum — ${validated.label}`,
+        amount: validated.amountClp,
+        currency: validated.currency,
         email,
         urlConfirmation: confirmationUrl,
         urlReturn: returnUrl,
@@ -100,9 +109,12 @@ export class CollaborationBackendService {
       const orderDoc = {
         commerceOrder,
         uid,
-        planId: plan.id,
-        amountClp: plan.amountClp,
-        currency: plan.currency,
+        planId: validated.planId,
+        frequency: validated.frequency,
+        autoRenew: validated.autoRenew,
+        amountClp: validated.amountClp,
+        isCustomAmount: validated.isCustomAmount,
+        currency: validated.currency,
         token: flowRes.token,
         flowOrder: flowRes.flowOrder,
         checkoutUrl: flowRes.checkoutUrl,
@@ -112,7 +124,7 @@ export class CollaborationBackendService {
         createdAt: now.toISOString(),
       };
 
-      const persisted = await this.db.runTransaction(async (tx) => {
+      return this.db.runTransaction(async (tx) => {
         const check = await tx.get(idemRef);
         if (check.exists) {
           return { ...check.data(), idempotentReplay: true };
@@ -122,9 +134,12 @@ export class CollaborationBackendService {
           commerceOrder,
           token: flowRes.token,
           checkoutUrl: flowRes.checkoutUrl,
-          planId: plan.id,
-          amountClp: plan.amountClp,
-          currency: plan.currency,
+          planId: validated.planId,
+          frequency: validated.frequency,
+          autoRenew: validated.autoRenew,
+          amountClp: validated.amountClp,
+          isCustomAmount: validated.isCustomAmount,
+          currency: validated.currency,
           provider: flowRes.provider,
           isSimulated: this.flowProvider.isSimulated === true,
         };
@@ -133,9 +148,11 @@ export class CollaborationBackendService {
         tx.set(this._transactionRef(uid, commerceOrder), {
           id: commerceOrder,
           uid,
-          planId: plan.id,
-          amountClp: plan.amountClp,
-          currency: plan.currency,
+          planId: validated.planId,
+          frequency: validated.frequency,
+          amountClp: validated.amountClp,
+          isCustomAmount: validated.isCustomAmount,
+          currency: validated.currency,
           status: 'pending',
           provider: flowRes.provider,
           isSimulated: this.flowProvider.isSimulated === true,
@@ -145,8 +162,6 @@ export class CollaborationBackendService {
         });
         return { ...summary, idempotentReplay: false };
       });
-
-      return persisted;
     })();
 
     this._inFlightIdempotency.set(lockKey, workPromise);
@@ -158,9 +173,8 @@ export class CollaborationBackendService {
   }
 
   /**
-   * 2. Procesa confirmación de pago desde webhook de Flow.cl.
-   * Consulta directamente a Flow (`getPaymentStatus`), valida importe/moneda
-   * y activa `Custodio de la Palabra` exclusivamente desde backend con idempotencia.
+   * 2. Confirma el pago consultando a Flow.cl, valida importe exacto y activa Custodio
+   * con beneficios idénticos (50 pasajes / 100 anotaciones combinadas).
    */
   async confirmPaymentByToken({ token }) {
     if (!token || typeof token !== 'string') {
@@ -177,10 +191,9 @@ export class CollaborationBackendService {
     }
     const order = orderSnap.data();
 
-    // Validación estricta del importe y moneda contra el catálogo del servidor
-    const plan = validatePlanAndAmount({
-      planId: order.planId,
-      amountClp: amount,
+    validateConfirmedOrderAmount({
+      expectedAmountClp: order.amountClp,
+      receivedAmountClp: amount,
       currency,
     });
 
@@ -202,29 +215,34 @@ export class CollaborationBackendService {
       const entRef = this._entitlementRef(order.uid);
       const entSnap = await tx.get(entRef);
       const currentEnt = entSnap.exists ? entSnap.data() : null;
-
       const txDocRef = this._transactionRef(order.uid, commerceOrder);
       const orderRef = this._orderRef(commerceOrder);
 
-      // Flow status: 2 = pagado, 3 = rechazado, 4 = anulado, 1 = pendiente
       if (status === 2) {
         const baseDate =
           currentEnt?.validUntil && new Date(currentEnt.validUntil) > now
             ? new Date(currentEnt.validUntil)
             : now;
-        const validUntil = addDays(baseDate, plan.intervalDays);
-        const subscriptionId =
-          currentEnt?.subscriptionId ?? `sub_${order.uid.slice(0, 8)}_${commerceOrder}`;
+        const validUntil = addDays(baseDate, CONTRIBUTION_DURATION_DAYS);
+        const isRecurring = order.frequency === 'monthly_recurring' && order.autoRenew === true;
+        const subscriptionId = isRecurring
+          ? currentEnt?.subscriptionId ?? `sub_${order.uid.slice(0, 8)}_${commerceOrder}`
+          : null;
 
         tx.set(entRef, {
           tier: 'custodio',
           status: 'active',
           source: provider,
-          planId: plan.id,
+          planId: order.planId,
+          frequency: order.frequency,
+          autoRenew: isRecurring,
           subscriptionId,
-          amountClp: plan.amountClp,
-          currency: plan.currency,
-          cancelAtPeriodEnd: false,
+          amountClp: order.amountClp,
+          isCustomAmount: order.isCustomAmount === true,
+          currency: 'CLP',
+          passagesLimit: RELICARIO_QUOTAS.custodio.passages,
+          annotationsLimit: RELICARIO_QUOTAS.custodio.annotations,
+          cancelAtPeriodEnd: !isRecurring,
           validUntil: validUntil.toISOString(),
           graceUntil: null,
           updatedAt: now.toISOString(),
@@ -235,11 +253,14 @@ export class CollaborationBackendService {
           {
             id: commerceOrder,
             uid: order.uid,
-            planId: plan.id,
-            amountClp: plan.amountClp,
-            currency: plan.currency,
+            planId: order.planId,
+            frequency: order.frequency,
+            amountClp: order.amountClp,
+            isCustomAmount: order.isCustomAmount === true,
+            currency: 'CLP',
             status: 'paid',
             provider,
+            isSimulated: this.flowProvider.isSimulated === true,
             flowOrder,
             periodEnd: validUntil.toISOString(),
             createdAt: order.createdAt,
@@ -247,7 +268,6 @@ export class CollaborationBackendService {
           },
           { merge: true },
         );
-
         tx.set(
           orderRef,
           { status: 'paid', confirmedAt: now.toISOString() },
@@ -266,8 +286,11 @@ export class CollaborationBackendService {
           commerceOrder,
           uid: order.uid,
           status: 'paid',
+          frequency: order.frequency,
+          autoRenew: isRecurring,
           validUntil: validUntil.toISOString(),
           subscriptionId,
+          quotas: RELICARIO_QUOTAS.custodio,
         };
       }
 
@@ -279,9 +302,10 @@ export class CollaborationBackendService {
         {
           id: commerceOrder,
           uid: order.uid,
-          planId: plan.id,
-          amountClp: plan.amountClp,
-          currency: plan.currency,
+          planId: order.planId,
+          frequency: order.frequency,
+          amountClp: order.amountClp,
+          currency: 'CLP',
           status: mappedStatus,
           provider,
           flowOrder,
@@ -313,13 +337,56 @@ export class CollaborationBackendService {
   }
 
   /**
-   * 3. Procesa intento de renovación recurrente (exitosa o fallida con periodo de gracia de 5 días).
+   * 3. Valida cuotas de almacenamiento en el servidor (5/10 Camino Abierto, 50/100 Custodio).
+   * Impide que archivar registros permita eludir la cuota activa o crear excedentes ilimitados.
    */
-  async processRenewal({ uid, planId, renewalEventId, paid }) {
+  async validateStorageQuota({
+    uid,
+    entityType, // 'passage' | 'annotation'
+    currentActiveCount,
+    currentArchivedCount = 0,
+    isRecovery = false,
+  }) {
+    const now = this.nowProvider();
+    const snap = await this._entitlementRef(uid).get();
+    const ent = snap.exists ? snap.data() : null;
+
+    const isCustodioActive =
+      ent &&
+      ent.tier === 'custodio' &&
+      ((ent.status === 'active' && (!ent.validUntil || new Date(ent.validUntil) > now)) ||
+        (ent.status === 'grace_period' &&
+          (!(ent.graceUntil ?? ent.validUntil) ||
+            new Date(ent.graceUntil ?? ent.validUntil) > now)));
+
+    const quotas = isCustodioActive ? RELICARIO_QUOTAS.custodio : RELICARIO_QUOTAS.camino_abierto;
+    const limit = entityType === 'passage' ? quotas.passages : quotas.annotations;
+
+    if (isRecovery) {
+      // Recuperar un archivado solo exige cupo disponible en la cuota activa vigente
+      const allowed = currentActiveCount < limit;
+      return { allowed, limit, activeCount: currentActiveCount, tier: isCustodioActive ? 'custodio' : 'camino_abierto' };
+    }
+
+    // Crear un nuevo registro exige cupo activo Y no superar la cuota combinada al archivar
+    const effectiveCount = currentActiveCount + currentArchivedCount;
+    const allowed = currentActiveCount < limit && effectiveCount < limit;
+    return {
+      allowed,
+      limit,
+      activeCount: currentActiveCount,
+      archivedCount: currentArchivedCount,
+      tier: isCustodioActive ? 'custodio' : 'camino_abierto',
+    };
+  }
+
+  /**
+   * 4. Procesa renovación mensual (solo válida para aportes con `autoRenew === true`).
+   */
+  async processRenewal({ uid, renewalEventId, paid }) {
     if (!uid || !renewalEventId) {
       throw new Error('uid y renewalEventId son obligatorios');
     }
-    const plan = validatePlanAndAmount({ planId });
     const eventRef = this._webhookEventRef(`renewal_${renewalEventId}`);
     const now = this.nowProvider();
 
@@ -332,16 +399,21 @@ export class CollaborationBackendService {
       const entRef = this._entitlementRef(uid);
       const entSnap = await tx.get(entRef);
       if (!entSnap.exists) {
-        throw new Error(`No existe colaboración activa para renovación: ${uid}`);
+        throw new Error(`No existe colaboración para renovación: ${uid}`);
       }
       const ent = entSnap.data();
+      if (ent.autoRenew !== true || ent.frequency === 'one_time') {
+        throw new Error('Un aporte único no puede renovarse automáticamente.');
+      }
+
+      const amountClp = ent.amountClp ?? MIN_CONTRIBUTION_CLP;
 
       if (paid) {
         const base =
           ent.validUntil && new Date(ent.validUntil) > now
             ? new Date(ent.validUntil)
             : now;
-        const newValidUntil = addDays(base, plan.intervalDays);
+        const newValidUntil = addDays(base, CONTRIBUTION_DURATION_DAYS);
         const txId = `REN-${renewalEventId}`;
 
         tx.set(
@@ -350,7 +422,6 @@ export class CollaborationBackendService {
             ...ent,
             tier: 'custodio',
             status: 'active',
-            planId: plan.id,
             cancelAtPeriodEnd: false,
             validUntil: newValidUntil.toISOString(),
             graceUntil: null,
@@ -361,11 +432,13 @@ export class CollaborationBackendService {
         tx.set(this._transactionRef(uid, txId), {
           id: txId,
           uid,
-          planId: plan.id,
-          amountClp: plan.amountClp,
-          currency: plan.currency,
+          planId: ent.planId ?? 'custodio_monthly_clp',
+          frequency: 'monthly_recurring',
+          amountClp,
+          currency: 'CLP',
           status: 'paid',
           provider: ent.source ?? this.flowProvider.providerName,
+          isSimulated: this.flowProvider.isSimulated === true,
           periodEnd: newValidUntil.toISOString(),
           createdAt: now.toISOString(),
           updatedAt: now.toISOString(),
@@ -381,7 +454,6 @@ export class CollaborationBackendService {
         };
       }
 
-      // Renovación fallida -> entra en periodo de gracia de exactamente 5 días
       const baseExpiry = ent.validUntil ? new Date(ent.validUntil) : now;
       const graceBase = baseExpiry > now ? baseExpiry : now;
       const graceUntil = addDays(graceBase, GRACE_PERIOD_DAYS);
@@ -412,8 +484,7 @@ export class CollaborationBackendService {
   }
 
   /**
-   * 4. Cancela la renovación de la colaboración del propio usuario autenticado.
-   * Conserva el acceso hasta `validUntil` y jamás elimina datos personales.
+   * 5. Cancela la renovación mensual del usuario (sin borrar jamás sus datos personales).
    */
   async cancelContribution({ uid }) {
     if (!uid || typeof uid !== 'string') {
@@ -437,6 +508,7 @@ export class CollaborationBackendService {
     await entRef.set(
       {
         ...ent,
+        autoRenew: false,
         cancelAtPeriodEnd: true,
         cancelledAt: now.toISOString(),
         updatedAt: now.toISOString(),
@@ -453,8 +525,8 @@ export class CollaborationBackendService {
   }
 
   /**
-   * 5. Evalúa vencimientos y expiración del periodo de gracia de 5 días.
-   * Nunca toca ni elimina `passages`, `notes` ni `highlights` del usuario.
+   * 6. Evalúa vencimientos (aporte único vence a los 30 días sin renovar;
+   * aporte mensual entra en 5 días de gracia y luego vence). Nunca elimina datos personales.
    */
   async reconcileEntitlementExpiration({ uid }) {
     const now = this.nowProvider();
@@ -467,7 +539,8 @@ export class CollaborationBackendService {
     const graceUntil = ent.graceUntil ? new Date(ent.graceUntil) : null;
 
     if (ent.status === 'active' && validUntil && now >= validUntil) {
-      if (ent.cancelAtPeriodEnd) {
+      const noRenewal = ent.cancelAtPeriodEnd === true || ent.autoRenew === false || ent.frequency === 'one_time';
+      if (noRenewal) {
         await entRef.set(
           {
             ...ent,

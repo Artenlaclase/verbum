@@ -691,32 +691,30 @@ class ProfileRepository {
         debugPrint('ProfileRepository savePassage entitlement fail-closed: $e');
         entitlement = UserEntitlement.caminoAbierto();
       }
-      if (!entitlement.isCustodio) {
-        final uid = _currentUid;
-        final deletedIds = (uid != null && uid.isNotEmpty)
-            ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
-            : const <String>{};
-        var currentCount = existing.length +
-            await _countIncompatibleLocalPassages(uid, deletedIds);
-        if (currentCount < VerbumPlanLimits.maxFreePassages &&
-            !(await _hasPendingPassageOps(uid))) {
-          try {
-            final cloudActiveCount = await _firestore.getActivePassagesCount(
-              timeout: _entitlementTimeout,
-            );
-            if (cloudActiveCount > currentCount) {
-              currentCount = cloudActiveCount;
-            }
-          } catch (e) {
-            debugPrint('ProfileRepository savePassage cloud count warning: $e');
-          }
-        }
-        if (currentCount >= VerbumPlanLimits.maxFreePassages) {
-          throw const PlanLimitExceededException(
-            feature: 'pasajes guardados',
-            limit: VerbumPlanLimits.maxFreePassages,
+      final maxPassages = VerbumPlanLimits.passagesLimitFor(entitlement.isCustodio);
+      final uid = _currentUid;
+      final deletedIds = (uid != null && uid.isNotEmpty)
+          ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
+          : const <String>{};
+      var currentCount = existing.length +
+          await _countIncompatibleLocalPassages(uid, deletedIds);
+      if (currentCount < maxPassages && !(await _hasPendingPassageOps(uid))) {
+        try {
+          final cloudActiveCount = await _firestore.getActivePassagesCount(
+            timeout: _entitlementTimeout,
           );
+          if (cloudActiveCount > currentCount) {
+            currentCount = cloudActiveCount;
+          }
+        } catch (e) {
+          debugPrint('ProfileRepository savePassage cloud count warning: $e');
         }
+      }
+      if (currentCount >= maxPassages) {
+        throw PlanLimitExceededException(
+          feature: 'pasajes guardados',
+          limit: maxPassages,
+        );
       }
     }
 
@@ -1203,13 +1201,13 @@ class ProfileRepository {
       debugPrint('ProfileRepository _enforceAnnotationLimit fail-closed: $e');
       entitlement = UserEntitlement.caminoAbierto();
     }
-    if (entitlement.isCustodio) return;
+    final maxAnnotations = VerbumPlanLimits.annotationsLimitFor(entitlement.isCustodio);
 
     int current = await _countLocalAnnotations();
     // Si la caché local aún está por debajo del límite (p. ej. sesión nueva o subrayados en otros capítulos),
     // consultar Firestore con timeout acotado (4s por defecto, o _entitlementTimeout si es menor en tests)
     // sin bloquear indefinidamente si el servidor está caído.
-    if (current < VerbumPlanLimits.maxFreeAnnotations) {
+    if (current < maxAnnotations) {
       try {
         final cloudTimeout = _entitlementTimeout < const Duration(seconds: 2)
             ? _entitlementTimeout
@@ -1225,10 +1223,10 @@ class ProfileRepository {
       }
     }
 
-    if (current >= VerbumPlanLimits.maxFreeAnnotations) {
-      throw const PlanLimitExceededException(
+    if (current >= maxAnnotations) {
+      throw PlanLimitExceededException(
         feature: 'notas y subrayados',
-        limit: VerbumPlanLimits.maxFreeAnnotations,
+        limit: maxAnnotations,
       );
     }
   }

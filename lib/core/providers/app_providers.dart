@@ -43,10 +43,18 @@ final entitlementServiceProvider = Provider<EntitlementService>((ref) {
   return EntitlementService.instance;
 });
 
-// Límites unificados de «Camino Abierto» (versión gratuita) frente a «Custodio de la Palabra»
+// Límites unificados de «Camino Abierto» (5/10) y «Custodio de la Palabra» (50/100)
 class VerbumPlanLimits {
   static const int maxFreePassages = 5;
   static const int maxFreeAnnotations = 10;
+  static const int maxCustodioPassages = 50;
+  static const int maxCustodioAnnotations = 100;
+
+  static int passagesLimitFor(bool isCustodio) =>
+      isCustodio ? maxCustodioPassages : maxFreePassages;
+
+  static int annotationsLimitFor(bool isCustodio) =>
+      isCustodio ? maxCustodioAnnotations : maxFreeAnnotations;
 }
 
 // Proveedor del Perfil del usuario (se actualiza automáticamente al iniciar/cerrar sesión)

@@ -18,6 +18,14 @@ enum EntitlementStatus {
   revoked,
 }
 
+/// Aviso informativo de próximo vencimiento (sin presión comercial).
+enum ExpiryNoticeLevel {
+  none,
+  fiveDaysBefore,
+  oneDayBefore,
+  expired,
+}
+
 /// Modelo inmutable de permisos del usuario.
 /// Esta información es de SOLO LECTURA para el cliente; solo el backend
 /// (Cloud Functions / Admin SDK) puede otorgar o revocar permisos.
@@ -27,6 +35,8 @@ class UserEntitlement {
   final String source;
   final String? organizationId;
   final String? planId;
+  final String frequency; // 'one_time' | 'monthly_recurring'
+  final bool autoRenew;
   final String? subscriptionId;
   final int? amountClp;
   final String currency;
@@ -41,6 +51,8 @@ class UserEntitlement {
     this.source = 'default',
     this.organizationId,
     this.planId,
+    this.frequency = 'one_time',
+    this.autoRenew = false,
     this.subscriptionId,
     this.amountClp,
     this.currency = 'CLP',
@@ -80,6 +92,22 @@ class UserEntitlement {
   /// o pertenencia institucional activa a Comunidad Verbum.
   bool get isCustodio => isCustodioAt(DateTime.now());
 
+  /// Calcula el nivel de aviso informativo de vencimiento (5 días antes, 1 día antes o vencido).
+  ExpiryNoticeLevel expiryNoticeAt(DateTime now) {
+    if (tier == VerbumTier.caminoAbierto) return ExpiryNoticeLevel.none;
+    if (status == EntitlementStatus.expired) return ExpiryNoticeLevel.expired;
+    if (!isCustodioAt(now)) return ExpiryNoticeLevel.expired;
+    final target = status == EntitlementStatus.gracePeriod
+        ? (graceUntil ?? validUntil)
+        : validUntil;
+    if (target == null) return ExpiryNoticeLevel.none;
+    final remaining = target.difference(now);
+    if (remaining <= Duration.zero) return ExpiryNoticeLevel.expired;
+    if (remaining <= const Duration(days: 1)) return ExpiryNoticeLevel.oneDayBefore;
+    if (remaining <= const Duration(days: 5)) return ExpiryNoticeLevel.fiveDaysBefore;
+    return ExpiryNoticeLevel.none;
+  }
+
   factory UserEntitlement.fromMap(Map<String, dynamic> map) {
     final tierStr = (map['tier'] as String? ?? 'camino_abierto').toLowerCase();
     final statusStr = (map['status'] as String? ?? 'expired').toLowerCase();
@@ -111,6 +139,8 @@ class UserEntitlement {
       source: map['source'] as String? ?? 'backend',
       organizationId: map['organizationId'] as String?,
       planId: map['planId'] as String?,
+      frequency: (map['frequency'] as String?) ?? 'one_time',
+      autoRenew: map['autoRenew'] == true,
       subscriptionId: map['subscriptionId'] as String?,
       amountClp: (map['amountClp'] as num?)?.toInt(),
       currency: map['currency'] as String? ?? 'CLP',

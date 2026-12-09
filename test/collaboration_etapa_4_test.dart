@@ -80,6 +80,8 @@ void main() {
           status: EntitlementStatus.active,
           source: 'flow_simulated',
           planId: 'custodio_monthly_clp',
+          frequency: 'monthly_recurring',
+          autoRenew: true,
           subscriptionId: 'sub_test_01',
           amountClp: 2990,
           validUntil: DateTime(2027, 1, 8),
@@ -134,7 +136,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(cancelInvoked, isTrue);
-        expect(find.textContaining('Cancelación programada'), findsOneWidget);
+        expect(find.textContaining('Sin renovación'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -210,7 +212,7 @@ void main() {
 
         expect(find.text('Colaboración finalizada · Camino Abierto'), findsOneWidget);
         expect(
-          find.textContaining('Todos tus pasajes guardados, notas y subrayados permanecen íntegros'),
+          find.textContaining('Los registros excedentes se conservan archivados sin eliminarse'),
           findsOneWidget,
         );
         expect(tester.takeException(), isNull);

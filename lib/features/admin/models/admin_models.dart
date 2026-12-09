@@ -33,8 +33,15 @@ class AdminDashboardStats {
   final int activeCustodiosCount;
   final int gracePeriodCount;
   final int expiredCount;
+  final int upcomingExpirationsCount;
+  final int oneTimeContributionsCount;
+  final int recurringContributionsCount;
+  final int customAmountContributionsCount;
   final int totalVerifiedClp;
   final int openReportsCount;
+  final int totalPassagesAggregate;
+  final int totalAnnotationsAggregate;
+  final int archivedItemsAggregate;
   final String paymentProviderMode; // 'flow_simulated' | 'flow_sandbox'
   final bool isSimulatedProvider;
 
@@ -44,8 +51,15 @@ class AdminDashboardStats {
     this.activeCustodiosCount = 0,
     this.gracePeriodCount = 0,
     this.expiredCount = 0,
+    this.upcomingExpirationsCount = 0,
+    this.oneTimeContributionsCount = 0,
+    this.recurringContributionsCount = 0,
+    this.customAmountContributionsCount = 0,
     this.totalVerifiedClp = 0,
     this.openReportsCount = 0,
+    this.totalPassagesAggregate = 0,
+    this.totalAnnotationsAggregate = 0,
+    this.archivedItemsAggregate = 0,
     this.paymentProviderMode = 'flow_simulated',
     this.isSimulatedProvider = true,
   });
@@ -81,7 +95,9 @@ class AdminTransactionSummary {
   final String id;
   final String uid;
   final String planId;
+  final String frequency; // 'one_time' | 'monthly_recurring'
   final int amountClp;
+  final bool isCustomAmount;
   final String status; // paid | pending | rejected | annulled | renewal | cancelled | expired
   final String provider;
   final bool isSimulated;
@@ -91,7 +107,9 @@ class AdminTransactionSummary {
     required this.id,
     required this.uid,
     required this.planId,
+    this.frequency = 'one_time',
     required this.amountClp,
+    this.isCustomAmount = false,
     required this.status,
     required this.provider,
     required this.isSimulated,

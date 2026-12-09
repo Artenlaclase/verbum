@@ -1,60 +1,62 @@
-/// Configuración oficial de la Etapa 3A — Modelo de Colaboración Comunitaria.
+/// Configuración oficial — Etapa 5.1 (Modelo «Un Café» y Relicario Ampliado).
 ///
 /// Principios inmutables:
-/// - Solo dos modalidades visibles y activas: «Camino Abierto» y «Custodio de la Palabra».
-/// - «Comunidad Verbum» permanece desactivada y oculta en esta etapa (documentación futura conservada).
-/// - Sin cobros reales activos (`kFlowPaymentsEnabled = false`).
-/// - Autoridad exclusiva de permisos en backend (`users/{uid}/entitlements/current`, fail-closed).
+/// - Solo dos modalidades visibles y activas: «Camino Abierto» (5/10) y «Custodio de la Palabra» (50/100).
+/// - Aporte mínimo: $2.990 CLP (1, 2, 3 cafés o importe personalizado).
+/// - Todos los Custodios reciben idénticos beneficios.
+/// - Aporte único (30 días, sin renovación) seleccionado por defecto; aporte mensual solo con consentimiento explícito.
+/// - Modalidad anual reservada y oculta (`kAnnualPlanVisible = false`).
+/// - Comunidad Verbum desactivada (`kComunidadVerbumEnabled = false`) y cobros reales desactivados (`kFlowPaymentsEnabled = false`).
 class CollaborationConfig {
   CollaborationConfig._();
 
-  /// Modalidad institucional desactivada y oculta en Etapa 3A.
   static const bool kComunidadVerbumEnabled = false;
-
-  /// Pasarela de cobros reales desactivada en Etapa 3A (arquitectura preparada para Flow.cl).
   static const bool kFlowPaymentsEnabled = false;
+  static const bool kAnnualPlanVisible = false;
 
-  /// Mensaje institucional oficial de Verbum.
+  static const int minContributionClp = 2990;
+  static const int maxContributionClp = 500000;
+  static const int contributionDurationDays = 30;
+
   static const String institutionalMotto =
       'La Palabra permanece. La comunidad la sostiene.';
 
-  /// Etiquetas sobrias no invasivas.
   static const String collaborateLabel = 'Colaborar con Verbum';
   static const String myCollaborationLabel = 'Mi colaboración';
   static const String custodioLabel = 'Custodio de la Palabra';
   static const String caminoAbiertoLabel = 'Camino Abierto';
 
-  /// Opciones de aporte propuestas (pendientes de aprobación definitiva; sin cobros activos).
-  static const List<CustodioContributionOption> proposedOptions = [
-    CustodioContributionOption(
-      id: 'custodio_monthly_clp',
-      label: 'Aporte mensual',
+  static const List<CoffeeContributionPreset> coffeePresets = [
+    CoffeeContributionPreset(
+      id: 'coffee_1',
+      coffees: 1,
+      label: '1 café',
       amountClp: 2990,
-      formattedAmount: '\$2.990 CLP / mes',
-      periodicity: 'Mensual',
-      renewalSummary:
-          'Renovación mensual automática opcional cuando los aportes estén activos.',
-      cancellationSummary:
-          'Cancelable en cualquier momento antes del siguiente ciclo, sin penalización.',
+      formattedAmount: '\$2.990 CLP',
     ),
-    CustodioContributionOption(
-      id: 'custodio_annual_clp',
-      label: 'Aporte anual',
-      amountClp: 29900,
-      formattedAmount: '\$29.900 CLP / año',
-      periodicity: 'Anual',
-      renewalSummary:
-          'Renovación anual opcional con aviso previo; equivale a diez aportes mensuales.',
-      cancellationSummary:
-          'Cancelable en cualquier momento; mantiene el acceso hasta finalizar el período vigente.',
+    CoffeeContributionPreset(
+      id: 'coffee_2',
+      coffees: 2,
+      label: '2 cafés',
+      amountClp: 5980,
+      formattedAmount: '\$5.980 CLP',
+    ),
+    CoffeeContributionPreset(
+      id: 'coffee_3',
+      coffees: 3,
+      label: '3 cafés',
+      amountClp: 8970,
+      formattedAmount: '\$8.970 CLP',
     ),
   ];
 
-  /// Modalidades visibles y activas en Etapa 3A (exactamente 2).
   static const List<ActiveCollaborationMode> activeModes = [
     ActiveCollaborationMode.caminoAbierto,
     ActiveCollaborationMode.custodioDeLaPalabra,
   ];
+
+  static bool isValidContributionAmount(int amountClp) =>
+      amountClp >= minContributionClp && amountClp <= maxContributionClp;
 }
 
 enum ActiveCollaborationMode {
@@ -62,49 +64,55 @@ enum ActiveCollaborationMode {
   custodioDeLaPalabra,
 }
 
-class CustodioContributionOption {
+enum ContributionFrequency {
+  /// Seleccionado por defecto: 30 días, sin renovación automática.
+  oneTime('one_time', 'Aporte único (30 días, sin renovación)'),
+
+  /// Renovación mensual solo con consentimiento explícito.
+  monthlyRecurring('monthly_recurring', 'Aporte mensual (con consentimiento)');
+
+  final String wireValue;
+  final String label;
+  const ContributionFrequency(this.wireValue, this.label);
+}
+
+class CoffeeContributionPreset {
   final String id;
+  final int coffees;
   final String label;
   final int amountClp;
   final String formattedAmount;
-  final String periodicity;
-  final String renewalSummary;
-  final String cancellationSummary;
 
-  const CustodioContributionOption({
+  const CoffeeContributionPreset({
     required this.id,
+    required this.coffees,
     required this.label,
     required this.amountClp,
     required this.formattedAmount,
-    required this.periodicity,
-    required this.renewalSummary,
-    required this.cancellationSummary,
   });
 }
 
-/// Intención tipada para futura creación de sesión de aporte en Flow.cl vía Cloud Functions.
-/// Nunca se invoca directamente desde el cliente sin autenticación ni firma de backend.
 class FlowCheckoutIntent {
   final String uid;
-  final String planId;
+  final ContributionFrequency frequency;
   final int amountClp;
+  final bool recurringConsent;
   final String currency;
 
   const FlowCheckoutIntent({
     required this.uid,
-    required this.planId,
+    this.frequency = ContributionFrequency.oneTime,
     required this.amountClp,
+    this.recurringConsent = false,
     this.currency = 'CLP',
   });
 }
 
-/// Contrato tipado para eventos webhook de Flow.cl que procesará exclusivamente el backend
-/// para escribir en `users/{uid}/entitlements/current` y `users/{uid}/transactions/{txId}`.
 class FlowWebhookEventContract {
   final String eventId;
   final String flowToken;
   final String uid;
-  final String targetStatus; // active | grace_period | expired | revoked
+  final String targetStatus;
   final DateTime? validUntil;
 
   const FlowWebhookEventContract({
@@ -116,20 +124,12 @@ class FlowWebhookEventContract {
   });
 }
 
-/// Contrato de pasarela de colaboración (arquitectura preparada para Flow.cl).
 abstract class FlowGatewayContract {
   bool get isLiveCheckoutEnabled;
-
-  /// Solicita al backend una URL de checkout en Flow.cl.
-  /// En Etapa 4 (entorno de pruebas) permanece sin cobros reales activos.
   Future<Uri> createCheckoutSession(FlowCheckoutIntent intent);
-
-  /// Solicita al backend programar la cancelación al cierre del período vigente.
   Future<void> cancelCollaboration({required String uid});
 }
 
-/// Implementación segura inactiva para cobros reales: garantiza que no existan
-/// cobros reales ni modificaciones de permisos desde el cliente Flutter.
 class InactiveFlowGateway implements FlowGatewayContract {
   const InactiveFlowGateway();
 
@@ -139,7 +139,7 @@ class InactiveFlowGateway implements FlowGatewayContract {
   @override
   Future<Uri> createCheckoutSession(FlowCheckoutIntent intent) async {
     throw StateError(
-      'Los aportes mediante Flow.cl están en preparación y aún no se encuentran activos.',
+      'Los aportes mediante Flow.cl están en entorno de pruebas y aún no ejecutan cobros reales.',
     );
   }
 

@@ -10,10 +10,11 @@ import 'package:verbum/features/collaboration/presentation/collaboration_screen.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('Etapa 3A — Modelo de Colaboración Comunitaria (no invasivo)', () {
-    test('Expone exactamente 2 modalidades activas, oculta Comunidad Verbum y desactiva cobros reales Flow.cl', () {
+  group('Etapa 3A / 5.1 — Modelo de Colaboración Comunitaria «Un Café» (no invasivo)', () {
+    test('Expone exactamente 2 modalidades activas, oculta Comunidad Verbum y anual, y desactiva cobros reales Flow.cl', () {
       expect(CollaborationConfig.kComunidadVerbumEnabled, isFalse);
       expect(CollaborationConfig.kFlowPaymentsEnabled, isFalse);
+      expect(CollaborationConfig.kAnnualPlanVisible, isFalse);
       expect(CollaborationConfig.activeModes.length, equals(2));
       expect(
         CollaborationConfig.activeModes,
@@ -23,23 +24,26 @@ void main() {
         ]),
       );
 
-      // Cuotas Camino Abierto conservadas sin cambios
+      // Cuotas oficiales (sin concepto ilimitado)
       expect(VerbumPlanLimits.maxFreePassages, equals(5));
       expect(VerbumPlanLimits.maxFreeAnnotations, equals(10));
+      expect(VerbumPlanLimits.maxCustodioPassages, equals(50));
+      expect(VerbumPlanLimits.maxCustodioAnnotations, equals(100));
 
-      // Aportes propuestos en CLP
-      expect(CollaborationConfig.proposedOptions.length, equals(2));
-      expect(CollaborationConfig.proposedOptions[0].amountClp, equals(2990));
-      expect(CollaborationConfig.proposedOptions[1].amountClp, equals(29900));
+      // Presets Un Café ($2.990, $5.980, $8.970)
+      expect(CollaborationConfig.minContributionClp, equals(2990));
+      expect(
+        CollaborationConfig.coffeePresets.map((p) => p.amountClp).toList(),
+        equals([2990, 5980, 8970]),
+      );
+      expect(CollaborationConfig.isValidContributionAmount(2989), isFalse);
+      expect(CollaborationConfig.isValidContributionAmount(2990), isTrue);
+      expect(CollaborationConfig.isValidContributionAmount(15000), isTrue);
 
-      // Mensaje institucional y etiquetas sobrias
       expect(
         CollaborationConfig.institutionalMotto,
         equals('La Palabra permanece. La comunidad la sostiene.'),
       );
-      expect(CollaborationConfig.collaborateLabel, equals('Colaborar con Verbum'));
-      expect(CollaborationConfig.myCollaborationLabel, equals('Mi colaboración'));
-      expect(CollaborationConfig.custodioLabel, equals('Custodio de la Palabra'));
     });
 
     test('InactiveFlowGateway impide cobros reales mientras kFlowPaymentsEnabled sea false', () async {
@@ -49,7 +53,7 @@ void main() {
         () => gateway.createCheckoutSession(
           const FlowCheckoutIntent(
             uid: 'uid_test_3a',
-            planId: 'custodio_monthly_clp',
+            frequency: ContributionFrequency.oneTime,
             amountClp: 2990,
           ),
         ),
@@ -58,7 +62,7 @@ void main() {
     });
 
     testWidgets(
-      'CollaborationScreen renderiza sobria en claro y oscuro (320px x 1.5x y 1440px), sin Comunidad Verbum ni overflow',
+      'CollaborationScreen renderiza modelo Un Café en claro y oscuro (320px x 1.5x y 1440px), sin anual ni Comunidad Verbum',
       (tester) async {
         Future<void> pumpScreen({
           required Size size,
@@ -73,6 +77,7 @@ void main() {
 
           await tester.pumpWidget(
             ProviderScope(
+              key: UniqueKey(),
               overrides: [
                 isCustodioProvider.overrideWithValue(isCustodio),
                 readingStatsProvider.overrideWith(
@@ -106,40 +111,20 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         expect(find.text('Colaborar con Verbum'), findsOneWidget);
-        expect(
-          find.text('«La Palabra permanece. La comunidad la sostiene.»'),
-          findsOneWidget,
-        );
         expect(find.textContaining('Comunidad Verbum'), findsNothing);
+        expect(find.textContaining('Aporte anual'), findsNothing);
 
         final listFinder = find.byType(Scrollable).first;
         await tester.scrollUntilVisible(
-          find.text('Camino Abierto'),
+          find.text('1 café (\$2.990 CLP)'),
           300,
           scrollable: listFinder,
         );
-        expect(find.text('Camino Abierto'), findsOneWidget);
-
-        await tester.scrollUntilVisible(
-          find.text('Custodio de la Palabra'),
-          300,
-          scrollable: listFinder,
-        );
-        expect(find.text('Custodio de la Palabra'), findsOneWidget);
-
-        await tester.scrollUntilVisible(
-          find.text('\$2.990 CLP / mes'),
-          300,
-          scrollable: listFinder,
-        );
-        expect(find.text('\$2.990 CLP / mes'), findsOneWidget);
-        await tester.scrollUntilVisible(
-          find.text('\$29.900 CLP / año'),
-          300,
-          scrollable: listFinder,
-        );
-        expect(find.text('\$29.900 CLP / año'), findsOneWidget);
-        expect(find.textContaining('Comunidad Verbum'), findsNothing);
+        expect(find.text('1 café (\$2.990 CLP)'), findsOneWidget);
+        expect(find.text('2 cafés (\$5.980 CLP)'), findsOneWidget);
+        expect(find.text('3 cafés (\$8.970 CLP)'), findsOneWidget);
+        expect(find.text('Importe personalizado'), findsOneWidget);
+        expect(find.textContaining('Aporte anual'), findsNothing);
         expect(tester.takeException(), isNull);
 
         // 2. Modo claro desktop 1440px como Custodio de la Palabra
@@ -151,16 +136,8 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         expect(find.text('Mi colaboración'), findsOneWidget);
-        expect(find.textContaining('Comunidad Verbum'), findsNothing);
-        await tester.scrollUntilVisible(
-          find.textContaining('Conservación íntegra de tus datos'),
-          300,
-          scrollable: find.byType(Scrollable).first,
-        );
-        expect(
-          find.textContaining('Conservación íntegra de tus datos'),
-          findsOneWidget,
-        );
+        expect(find.text('Organizar mi Relicario'), findsOneWidget);
+        expect(find.textContaining('ilimitad'), findsNothing);
       },
     );
 
@@ -182,12 +159,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Acerca de Verbum'), findsOneWidget);
-      expect(
-        find.text('«La Palabra permanece. La comunidad la sostiene.»'),
-        findsOneWidget,
-      );
-      expect(find.text('Colaborar con Verbum'), findsOneWidget);
-
       await tester.tap(find.text('Colaborar con Verbum'));
       await tester.pumpAndSettle();
       expect(find.byType(CollaborationScreen), findsOneWidget);

@@ -315,6 +315,38 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
             ),
             _MetricCard(
               surface: surface,
+              accent: sage,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Custodios vencidos',
+              value: '${s.expiredCount}',
+            ),
+            _MetricCard(
+              surface: surface,
+              accent: gold,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Próximos vencimientos (5d)',
+              value: '${s.upcomingExpirationsCount}',
+            ),
+            _MetricCard(
+              surface: surface,
+              accent: gold,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Aportes únicos / mensuales',
+              value: '${s.oneTimeContributionsCount} / ${s.recurringContributionsCount}',
+            ),
+            _MetricCard(
+              surface: surface,
+              accent: gold,
+              primaryText: primaryText,
+              secondaryText: secondaryText,
+              title: 'Importes personalizados',
+              value: '${s.customAmountContributionsCount}',
+            ),
+            _MetricCard(
+              surface: surface,
               accent: gold,
               primaryText: primaryText,
               secondaryText: secondaryText,
@@ -326,8 +358,8 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
               accent: sage,
               primaryText: primaryText,
               secondaryText: secondaryText,
-              title: 'Período de gracia (5d)',
-              value: '${s.gracePeriodCount}',
+              title: 'Almacenamiento agregado',
+              value: '${s.totalPassagesAggregate} pas. · ${s.totalAnnotationsAggregate} anot.',
             ),
             _MetricCard(
               surface: surface,
@@ -502,7 +534,7 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'UID: ${tx.uid} · ${tx.isSimulated ? 'SIMULADO' : 'FLOW SANDBOX'} · ${_formatDate(tx.createdAt)}',
+                    'UID: ${tx.uid} · ${tx.frequency == 'monthly_recurring' ? 'MENSUAL' : 'ÚNICO'}${tx.isCustomAmount ? ' · PERSONALIZADO' : ''} · ${tx.isSimulated ? 'SIMULADO' : 'FLOW SANDBOX'} · ${_formatDate(tx.createdAt)}',
                     style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
                   ),
                 ],
@@ -758,6 +790,12 @@ class _AdminPanelScreenState extends ConsumerState<AdminPanelScreen> {
               const SizedBox(height: 6),
               Text(
                 '• Corpus bíblico offline: 66 libros RVR09 · ${DailyWordService.catalog.length} pasajes en Guía bíblica',
+                style: AppTheme.uiStyle(color: secondaryText),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '• Almacenamiento agregado (sin contenido privado): ${data.stats.totalPassagesAggregate} pasajes · '
+                '${data.stats.totalAnnotationsAggregate} anotaciones · ${data.stats.archivedItemsAggregate} archivados',
                 style: AppTheme.uiStyle(color: secondaryText),
               ),
             ],

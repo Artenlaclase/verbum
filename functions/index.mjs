@@ -45,11 +45,20 @@ export const createCollaborationCheckout = onRequest({ cors: true }, async (req,
   }
   try {
     const user = await requireAuthenticatedUser(req);
-    const { planId, idempotencyKey, returnUrl, confirmationUrl } = req.body ?? {};
+    const {
+      frequency = 'one_time',
+      amountClp = 2990,
+      recurringConsent = false,
+      idempotencyKey,
+      returnUrl,
+      confirmationUrl,
+    } = req.body ?? {};
     const result = await service.createContribution({
       uid: user.uid,
       email: user.email,
-      planId,
+      frequency,
+      amountClp,
+      recurringConsent,
       idempotencyKey,
       returnUrl: returnUrl ?? 'https://verbum-v1.vercel.app/',
       confirmationUrl: confirmationUrl ?? 'https://verbum-v1.vercel.app/api/flow/webhook',
@@ -107,12 +116,13 @@ export const adminSetCustodioEntitlement = onRequest({ cors: true }, async (req,
   }
   try {
     const actor = await requireAuthenticatedUser(req);
-    const { targetUid, action, planId, reason, authorizationRef } = req.body ?? {};
+    const { targetUid, action, amountClp, frequency, reason, authorizationRef } = req.body ?? {};
     const result = await adminService.setCustodioEntitlementWithAudit({
       actor,
       targetUid,
       action,
-      planId,
+      amountClp,
+      frequency,
       reason,
       authorizationRef,
     });

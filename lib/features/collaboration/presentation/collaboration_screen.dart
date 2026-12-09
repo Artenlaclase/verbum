@@ -6,18 +6,26 @@ import '../../../core/services/auth_service.dart';
 import '../../../core/services/entitlement_service.dart';
 import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../profile/presentation/organize_relicario_screen.dart';
 import '../models/collaboration_config.dart';
 
-/// Pantalla sobria y contemplativa de «Colaborar con Verbum» / «Mi colaboración» (Etapas 3A y 4).
+/// Pantalla sobria «Colaborar con Verbum» / «Mi colaboración» (Etapa 5.1 — Modelo «Un Café»).
 ///
-/// - Muestra únicamente las dos modalidades activas: Camino Abierto y Custodio de la Palabra.
-/// - Estado, período de gracia (5 días), historial de aportes y cancelación accesible.
-/// - Permisos leídos exclusivamente desde backend (`userEntitlementProvider` / `isCustodioProvider`).
-/// - Sin lenguaje comercial, sin cobros reales activos, sin almacenamiento de tarjetas ni secretos.
+/// - Solo 2 modalidades visibles y activas: Camino Abierto (5/10) y Custodio de la Palabra (50/100).
+/// - Aporte mínimo $2.990 CLP: 1, 2, 3 cafés o importe personalizado (todos reciben idénticos beneficios).
+/// - Aporte único (30 días, sin renovación) seleccionado por defecto; mensual solo con consentimiento explícito.
+/// - Modalidad anual oculta; Comunidad Verbum desactivada; sin cobros reales activos.
+/// - Avisos informativos 5 días y 1 día antes de vencer, sin presión comercial.
+/// - Acceso directo a «Organizar mi Relicario» desde el primer día.
 class CollaborationScreen extends ConsumerStatefulWidget {
   final Future<void> Function()? onCancelCollaboration;
+  final DateTime? nowOverride;
 
-  const CollaborationScreen({super.key, this.onCancelCollaboration});
+  const CollaborationScreen({
+    super.key,
+    this.onCancelCollaboration,
+    this.nowOverride,
+  });
 
   @override
   ConsumerState<CollaborationScreen> createState() =>
@@ -25,10 +33,22 @@ class CollaborationScreen extends ConsumerStatefulWidget {
 }
 
 class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
+  ContributionFrequency _frequency = ContributionFrequency.oneTime;
+  int _selectedAmountClp = CollaborationConfig.minContributionClp;
+  bool _isCustomMode = false;
+  bool _recurringConsent = false;
+  final TextEditingController _customAmountController = TextEditingController();
+
   bool _submittingInterest = false;
   bool _interestRecorded = false;
   bool _cancelling = false;
   bool _cancelRequestedLocally = false;
+
+  @override
+  void dispose() {
+    _customAmountController.dispose();
+    super.dispose();
+  }
 
   String _formatDate(DateTime? date) {
     if (date == null) return 'Sin fecha definida';
@@ -43,19 +63,17 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
     for (var i = 0; i < raw.length; i++) {
       final posFromEnd = raw.length - i;
       buf.write(raw[i]);
-      if (posFromEnd > 1 && posFromEnd % 3 == 1) {
-        buf.write('.');
-      }
+      if (posFromEnd > 1 && posFromEnd % 3 == 1) buf.write('.');
     }
     return '\$$buf CLP';
   }
 
   String _planLabel(String? planId) {
     switch (planId) {
-      case 'custodio_annual_clp':
-        return 'Aporte anual';
       case 'custodio_monthly_clp':
         return 'Aporte mensual';
+      case 'custodio_one_time_clp':
+        return 'Aporte único (30 días)';
       default:
         return CollaborationConfig.custodioLabel;
     }
@@ -105,9 +123,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
         ),
       );
     } finally {
-      if (mounted) {
-        setState(() => _submittingInterest = false);
-      }
+      if (mounted) setState(() => _submittingInterest = false);
     }
   }
 
@@ -119,8 +135,8 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
         content: Text(
           'Puedes finalizar tu colaboración en cualquier momento sin penalizaciones.\n\n'
           '${entitlement.validUntil != null ? 'Conservarás el acceso vigente hasta el ${_formatDate(entitlement.validUntil)}. ' : ''}'
-          'Al finalizar, todos tus pasajes guardados, notas y subrayados se conservarán '
-          'íntegramente: nunca se eliminarán ni se bloqueará su lectura, edición o exportación.',
+          'Al finalizar, los registros excedentes se archivan sin eliminarse jamás: '
+          'siempre podrás consultarlos, editarlos, exportarlos o recuperarlos dentro de tu cuota vigente.',
         ),
         actions: [
           TextButton(
@@ -161,14 +177,13 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
         ),
       );
     } finally {
-      if (mounted) {
-        setState(() => _cancelling = false);
-      }
+      if (mounted) setState(() => _cancelling = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final now = widget.nowOverride ?? DateTime.now();
     final entitlement = ref.watch(userEntitlementProvider).asData?.value ??
         UserEntitlement.caminoAbierto();
     final isCustodio = ref.watch(isCustodioProvider);
@@ -186,9 +201,13 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
     final gold = isDark ? AppTheme.primaryGold : AppTheme.lightGold;
     final sage = isDark ? AppTheme.sageAccent : AppTheme.lightSage;
 
-    final isGrace = entitlement.status == EntitlementStatus.gracePeriod && isCustodio;
-    final isExpired = entitlement.status == EntitlementStatus.expired && !isCustodio;
-    final isCancelScheduled = entitlement.cancelAtPeriodEnd || _cancelRequestedLocally;
+    final isGrace =
+        entitlement.status == EntitlementStatus.gracePeriod && isCustodio;
+    final isExpired =
+        entitlement.status == EntitlementStatus.expired && !isCustodio;
+    final isCancelScheduled =
+        entitlement.cancelAtPeriodEnd || _cancelRequestedLocally;
+    final expiryNotice = entitlement.expiryNoticeAt(now);
 
     final pageTitle = (isCustodio || isExpired || transactions.isNotEmpty)
         ? CollaborationConfig.myCollaborationLabel
@@ -198,16 +217,19 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
         ? 'Período de gracia (5 días) · hasta ${_formatDate(entitlement.graceUntil ?? entitlement.validUntil)}'
         : isCustodio
             ? (isCancelScheduled
-                ? '${CollaborationConfig.custodioLabel} · Cancelación programada (${_formatDate(entitlement.validUntil)})'
+                ? '${CollaborationConfig.custodioLabel} · Sin renovación (${_formatDate(entitlement.validUntil)})'
                 : 'Estado actual: ${CollaborationConfig.custodioLabel}')
             : isExpired
                 ? 'Colaboración finalizada · Camino Abierto'
                 : 'Estado actual: ${CollaborationConfig.caminoAbiertoLabel}';
 
+    final customError = _isCustomMode &&
+            !CollaborationConfig.isValidContributionAmount(_selectedAmountClp)
+        ? 'El aporte mínimo es \$2.990 CLP.'
+        : null;
+
     return Scaffold(
-      appBar: AppBar(
-        title: Text(pageTitle),
-      ),
+      appBar: AppBar(title: Text(pageTitle)),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -215,7 +237,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
               children: [
-                // Encabezado contemplativo con estado real de «Mi colaboración»
+                // Encabezado contemplativo + estado real + avisos 5d/1d sin presión
                 Container(
                   padding: const EdgeInsets.all(22),
                   decoration: BoxDecoration(
@@ -280,26 +302,40 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                           ),
                         ),
                       ),
-                      if (isCustodio && entitlement.validUntil != null) ...[
-                        const SizedBox(height: 10),
-                        Text(
-                          isCancelScheduled
-                              ? 'Tu colaboración permanecerá activa hasta el ${_formatDate(entitlement.validUntil)} y no se renovará.'
-                              : isGrace
-                                  ? 'No pudimos confirmar la última renovación. Dispones de un período de gracia de 5 días hasta el ${_formatDate(entitlement.graceUntil ?? entitlement.validUntil)}.'
-                                  : 'Próxima renovación estimada: ${_formatDate(entitlement.validUntil)} (${_planLabel(entitlement.planId)}).',
-                          style: AppTheme.uiStyle(
-                            fontSize: 12.5,
-                            height: 1.45,
-                            color: secondaryText,
+
+                      // Avisos informativos 5 días antes y 1 día antes (sin presión comercial)
+                      if (expiryNotice == ExpiryNoticeLevel.fiveDaysBefore ||
+                          expiryNotice == ExpiryNoticeLevel.oneDayBefore) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: gold.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: gold.withValues(alpha: 0.35)),
+                          ),
+                          child: Text(
+                            expiryNotice == ExpiryNoticeLevel.oneDayBefore
+                                ? 'Aviso informativo: tu período de Custodio finaliza en 1 día (${_formatDate(entitlement.validUntil)}). '
+                                    'Tus registros excedentes se archivarán sin eliminarse; puedes organizar tu Relicario cuando desees.'
+                                : 'Aviso informativo: faltan 5 días o menos para finalizar tu período de Custodio (${_formatDate(entitlement.validUntil)}). '
+                                    'Todos tus datos se conservarán íntegros.',
+                            style: AppTheme.uiStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: primaryText,
+                            ),
                           ),
                         ),
                       ],
+
                       if (isExpired) ...[
                         const SizedBox(height: 10),
                         Text(
-                          'Tu colaboración ha finalizado. Todos tus pasajes guardados, notas y subrayados '
-                          'permanecen íntegros y puedes seguir leyéndolos, editándolos y exportándolos con total libertad.',
+                          'Tu colaboración ha finalizado. Los registros excedentes se conservan '
+                          'archivados sin eliminarse y puedes consultarlos, editarlos, exportarlos '
+                          'o recuperarlos dentro de tu cuota vigente.',
                           style: AppTheme.uiStyle(
                             fontSize: 12.5,
                             height: 1.45,
@@ -307,28 +343,48 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                           ),
                         ),
                       ],
-                      if (isCustodio && !isCancelScheduled) ...[
-                        const SizedBox(height: 14),
-                        OutlinedButton.icon(
-                          onPressed: _cancelling
-                              ? null
-                              : () => _confirmAndCancelCollaboration(entitlement),
-                          icon: _cancelling
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.cancel_outlined, size: 18),
-                          label: const Text('Cancelar colaboración'),
-                        ),
-                      ],
+
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const OrganizeRelicarioScreen(),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                            label: const Text('Organizar mi Relicario'),
+                          ),
+                          if (isCustodio &&
+                              entitlement.autoRenew &&
+                              !isCancelScheduled)
+                            OutlinedButton.icon(
+                              onPressed: _cancelling
+                                  ? null
+                                  : () => _confirmAndCancelCollaboration(entitlement),
+                              icon: _cancelling
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.cancel_outlined, size: 18),
+                              label: const Text('Cancelar colaboración'),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 18),
 
-                // Historial de aportes (solo lectura desde backend; sin datos de tarjetas)
+                // Historial de aportes
                 if (transactions.isNotEmpty) ...[
                   Container(
                     padding: const EdgeInsets.all(20),
@@ -354,30 +410,23 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                         ...transactions.map(
                           (tx) => Padding(
                             padding: const EdgeInsets.only(bottom: 10),
-                            child: Row(
+                            child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${_planLabel(tx.planId)} · ${_formatClp(tx.amountClp)}',
-                                        style: AppTheme.uiStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          color: primaryText,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${_formatDate(tx.createdAt)} · ${_txStatusLabel(tx.status)}',
-                                        style: AppTheme.uiStyle(
-                                          fontSize: 11.5,
-                                          color: secondaryText,
-                                        ),
-                                      ),
-                                    ],
+                                Text(
+                                  '${_planLabel(tx.planId)} · ${_formatClp(tx.amountClp)}',
+                                  style: AppTheme.uiStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: primaryText,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${_formatDate(tx.createdAt)} · ${_txStatusLabel(tx.status)}',
+                                  style: AppTheme.uiStyle(
+                                    fontSize: 11.5,
+                                    color: secondaryText,
                                   ),
                                 ),
                               ],
@@ -390,7 +439,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                   const SizedBox(height: 16),
                 ],
 
-                // Modalidad 1: Camino Abierto
+                // Modalidad 1: Camino Abierto (5 pasajes / 10 anotaciones)
                 _ModeCard(
                   surface: surface,
                   borderColor: sage.withValues(alpha: isDark ? 0.35 : 0.4),
@@ -402,46 +451,41 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                   subtitle:
                       'Todo lo esencial para leer, meditar y compartir las Escrituras sin barreras.',
                   bullets: [
-                    'Biblia completa (66 libros RVR09), lectura por capítulo y modo corrido.',
-                    'Guía bíblica para tu día (120 pasajes, 5 temas, al azar y tarjetas para compartir).',
-                    'Búsqueda bíblica completa, lectura offline y acceso a la comunidad.',
-                    'Relicario personal con hasta ${VerbumPlanLimits.maxFreePassages} pasajes guardados '
+                    'Biblia completa (66 libros RVR09), Guía bíblica diaria, búsqueda, lectura offline, comunidad y contenido compartido.',
+                    'Relicario personal con ${VerbumPlanLimits.maxFreePassages} pasajes guardados '
                         '(actual: $savedCount/${VerbumPlanLimits.maxFreePassages}) y '
-                        '${VerbumPlanLimits.maxFreeAnnotations} anotaciones entre notas y subrayados '
+                        '${VerbumPlanLimits.maxFreeAnnotations} anotaciones combinadas entre notas y subrayados '
                         '(actual: $notesCount/${VerbumPlanLimits.maxFreeAnnotations}).',
                   ],
                 ),
                 const SizedBox(height: 16),
 
-                // Modalidad 2: Custodio de la Palabra
+                // Modalidad 2: Custodio de la Palabra — Un Café (50 pasajes / 100 anotaciones)
                 _ModeCard(
                   surface: surface,
                   borderColor: gold.withValues(alpha: isDark ? 0.4 : 0.45),
                   accentColor: gold,
                   primaryText: primaryText,
                   secondaryText: secondaryText,
-                  eyebrow: 'COLABORACIÓN OPCIONAL',
+                  eyebrow: 'COLABORACIÓN OPCIONAL · UN CAFÉ',
                   title: CollaborationConfig.custodioLabel,
                   subtitle:
-                      'Colaboración económica voluntaria para sostener el desarrollo, '
-                      'mantenimiento y administración de Verbum. Nunca representa un '
-                      'privilegio espiritual.',
+                      'Sostén el desarrollo y mantenimiento de Verbum con un aporte desde '
+                      'un café (\$2.990 CLP). Todos los Custodios reciben idénticos beneficios.',
                   bullets: const [
-                    'Relicario personal sin las cuotas de 5 pasajes y 10 anotaciones.',
-                    'Sostiene directamente la infraestructura, el desarrollo continuo y el acceso libre para toda la comunidad.',
-                    'Los permisos se activan exclusivamente desde el servidor tras confirmación verificada del pago.',
+                    'Relicario ampliado: hasta ${VerbumPlanLimits.maxCustodioPassages} pasajes guardados y '
+                        '${VerbumPlanLimits.maxCustodioAnnotations} anotaciones combinadas (notas y subrayados).',
+                    'Aporte único de 30 días sin renovación automática (opción por defecto), o aporte mensual solo con tu consentimiento explícito.',
+                    'Permisos activados exclusivamente desde backend tras confirmación verificada.',
                   ],
                   footer: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SizedBox(height: 14),
-                      Divider(
-                        height: 1,
-                        color: gold.withValues(alpha: 0.2),
-                      ),
+                      Divider(height: 1, color: gold.withValues(alpha: 0.2)),
                       const SizedBox(height: 14),
                       Text(
-                        'Aportes provisionales (pendientes de activación definitiva)',
+                        'Elige tu aporte (mínimo \$2.990 CLP · beneficios idénticos)',
                         style: AppTheme.uiStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -450,57 +494,106 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                       ),
                       const SizedBox(height: 10),
                       Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: CollaborationConfig.proposedOptions.map((opt) {
-                          return Container(
-                            constraints: const BoxConstraints(minWidth: 210),
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: gold.withValues(alpha: isDark ? 0.08 : 0.09),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: gold.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  opt.label,
-                                  style: AppTheme.uiStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: secondaryText,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  opt.formattedAmount,
-                                  style: AppTheme.uiStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                    color: primaryText,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  opt.renewalSummary,
-                                  style: AppTheme.uiStyle(
-                                    fontSize: 11.5,
-                                    height: 1.4,
-                                    color: secondaryText,
-                                  ),
-                                ),
-                              ],
-                            ),
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          ...CollaborationConfig.coffeePresets.map((preset) {
+                            final selected =
+                                !_isCustomMode && _selectedAmountClp == preset.amountClp;
+                            return ChoiceChip(
+                              label: Text('${preset.label} (${preset.formattedAmount})'),
+                              selected: selected,
+                              showCheckmark: false,
+                              onSelected: (_) {
+                                setState(() {
+                                  _isCustomMode = false;
+                                  _selectedAmountClp = preset.amountClp;
+                                });
+                              },
+                            );
+                          }),
+                          ChoiceChip(
+                            label: const Text('Importe personalizado'),
+                            selected: _isCustomMode,
+                            showCheckmark: false,
+                            onSelected: (_) {
+                              setState(() {
+                                _isCustomMode = true;
+                                if (_customAmountController.text.isEmpty) {
+                                  _customAmountController.text = '$_selectedAmountClp';
+                                }
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      if (_isCustomMode) ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _customAmountController,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: 'Importe en CLP (mínimo \$2.990)',
+                            errorText: customError,
+                            isDense: true,
+                          ),
+                          onChanged: (v) {
+                            final parsed = int.tryParse(v.replaceAll('.', '').trim()) ?? 0;
+                            setState(() => _selectedAmountClp = parsed);
+                          },
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+
+                      // Frecuencia: Aporte único por defecto; Mensual con consentimiento explícito
+                      Text(
+                        'Modalidad del aporte',
+                        style: AppTheme.uiStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: primaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: ContributionFrequency.values.map((f) {
+                          return ChoiceChip(
+                            label: Text(f.label),
+                            selected: _frequency == f,
+                            showCheckmark: false,
+                            onSelected: (_) {
+                              setState(() {
+                                _frequency = f;
+                                if (f == ContributionFrequency.oneTime) {
+                                  _recurringConsent = false;
+                                }
+                              });
+                            },
                           );
                         }).toList(),
                       ),
-                      const SizedBox(height: 14),
+                      if (_frequency == ContributionFrequency.monthlyRecurring) ...[
+                        const SizedBox(height: 8),
+                        CheckboxListTile(
+                          value: _recurringConsent,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: Text(
+                            'Confirmo mi consentimiento explícito para la renovación mensual de ${_formatClp(_selectedAmountClp)} (cancelable en cualquier momento).',
+                            style: AppTheme.uiStyle(
+                              fontSize: 12,
+                              color: primaryText,
+                            ),
+                          ),
+                          onChanged: (v) =>
+                              setState(() => _recurringConsent = v ?? false),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
                       Text(
-                        'La integración con Flow.cl está configurada para entorno Sandbox '
-                        'y actualmente no existen cobros reales activos.',
+                        'Integración Flow.cl configurada en entorno de pruebas; actualmente no existen cobros reales activos.',
                         style: AppTheme.uiStyle(
                           fontSize: 12,
                           height: 1.45,
@@ -508,7 +601,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                         ),
                       ),
                       if (!isCustodio) ...[
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 12),
                         OutlinedButton.icon(
                           onPressed: (_submittingInterest || _interestRecorded)
                               ? null
@@ -537,7 +630,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // Transparencia: periodicidad, renovación, cancelación y conservación de datos
+                // Conservación de datos y archivado
                 Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
@@ -551,7 +644,7 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Claridad sobre periodicidad, cancelación y tus datos',
+                        'Conservación íntegra de tus datos al finalizar',
                         style: AppTheme.uiStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
@@ -559,28 +652,17 @@ class _CollaborationScreenState extends ConsumerState<CollaborationScreen> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      _TransparencyItem(
-                        color: secondaryText,
-                        text:
-                            'Periodicidad y renovación: podrás elegir libremente entre '
-                            'modalidad mensual (\$2.990 CLP) o anual (\$29.900 CLP) con '
-                            'período de gracia de 5 días ante fallos temporales de renovación.',
-                      ),
-                      const SizedBox(height: 8),
-                      _TransparencyItem(
-                        color: secondaryText,
-                        text:
-                            'Cancelación sin trabas: podrás finalizar tu aporte en cualquier '
-                            'momento desde «Mi colaboración», sin penalizaciones.',
-                      ),
-                      const SizedBox(height: 8),
-                      _TransparencyItem(
-                        color: secondaryText,
-                        text:
-                            'Conservación íntegra de tus datos: al finalizar un aporte, '
-                            'todos tus pasajes guardados, notas y subrayados existentes '
-                            'se conservan íntegramente. Nunca se eliminan ni se bloquea '
-                            'su lectura, edición o exportación.',
+                      Text(
+                        '• Al finalizar tu período, los registros excedentes se archivan '
+                        'automáticamente sin eliminarse, conservando activos por defecto '
+                        'los más recientes.\n'
+                        '• Siempre podrás consultar, editar, exportar o recuperar tus '
+                        'registros archivados dentro de tu cuota vigente desde «Organizar mi Relicario».',
+                        style: AppTheme.uiStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: secondaryText,
+                        ),
                       ),
                     ],
                   ),
@@ -687,25 +769,6 @@ class _ModeCard extends StatelessWidget {
           ),
           ?footer,
         ],
-      ),
-    );
-  }
-}
-
-class _TransparencyItem extends StatelessWidget {
-  final Color color;
-  final String text;
-
-  const _TransparencyItem({required this.color, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      '• $text',
-      style: AppTheme.uiStyle(
-        fontSize: 13,
-        height: 1.5,
-        color: color,
       ),
     );
   }

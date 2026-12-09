@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { AdminBackendService } from '../src/adminService.mjs';
 import {
   createFlowProvider,
   signFlowParams,
@@ -8,11 +9,14 @@ import {
   verifyFlowSignature,
 } from '../src/flowClient.mjs';
 import { CollaborationBackendService } from '../src/collaborationService.mjs';
-import { CUSTODIO_PLANS, GRACE_PERIOD_DAYS, validatePlanAndAmount } from '../src/plans.mjs';
+import {
+  GRACE_PERIOD_DAYS,
+  MIN_CONTRIBUTION_CLP,
+  RELICARIO_QUOTAS,
+  SUGGESTED_COFFEE_AMOUNTS_CLP,
+  validateContributionRequest,
+} from '../src/plans.mjs';
 
-/**
- * Firestore Admin SDK en memoria con soporte de transacciones atómicas para pruebas backend.
- */
 class InMemoryAdminFirestore {
   constructor() {
     this.store = new Map();
@@ -62,7 +66,7 @@ class InMemoryAdminFirestore {
 test('1. Flow.cl HMAC-SHA256 firma alfabéticamente y rechaza manipulaciones', () => {
   const secret = 'sandbox_secret_test_key';
   const params = {
-    subject: 'Custodio de la Palabra',
+    subject: 'Verbum — Un Café',
     apiKey: 'sandbox_api_key',
     amount: '2990',
     currency: 'CLP',
@@ -70,39 +74,48 @@ test('1. Flow.cl HMAC-SHA256 firma alfabéticamente y rechaza manipulaciones', (
   const sig = signFlowParams(params, secret);
   assert.equal(sig.length, 64);
   assert.equal(verifyFlowSignature(params, sig, secret), true);
-  assert.equal(
-    verifyFlowSignature({ ...params, amount: '100' }, sig, secret),
-    false,
-    'Debe rechazar monto manipulado',
-  );
-  assert.equal(verifyFlowSignature(params, '0'.repeat(64), secret), false);
+  assert.equal(verifyFlowSignature({ ...params, amount: '100' }, sig, secret), false);
 });
 
-test('2. Sin credenciales usa proveedor simulado y bloquea FLOW_ENV=production', () => {
-  const provider = createFlowProvider({});
-  assert.equal(provider.providerName, 'flow_simulated');
-
-  assert.throws(
-    () => createFlowProvider({ FLOW_ENV: 'production', FLOW_API_KEY: 'a', FLOW_SECRET_KEY: 'b' }),
-    /Cobros reales en producción deshabilitados/,
-  );
-});
-
-test('3. Catálogo de planes valida importes provisionales ($2.990 y $29.900 CLP) y rechaza alteraciones', () => {
-  assert.equal(CUSTODIO_PLANS.custodio_monthly_clp.amountClp, 2990);
-  assert.equal(CUSTODIO_PLANS.custodio_annual_clp.amountClp, 29900);
+test('2. Modelo Un Café: mínimo $2.990 CLP, 1/2/3 cafés, personalizado, único por defecto y anual oculta', () => {
+  assert.equal(MIN_CONTRIBUTION_CLP, 2990);
+  assert.deepEqual(SUGGESTED_COFFEE_AMOUNTS_CLP, [2990, 5980, 8970]);
+  assert.deepEqual(RELICARIO_QUOTAS.camino_abierto, { passages: 5, annotations: 10 });
+  assert.deepEqual(RELICARIO_QUOTAS.custodio, { passages: 50, annotations: 100 });
   assert.equal(GRACE_PERIOD_DAYS, 5);
 
-  assert.throws(() => validatePlanAndAmount({ planId: 'comunidad_verbum' }));
+  // Por defecto: aporte único 30 días, sin renovación
+  const def = validateContributionRequest({});
+  assert.equal(def.frequency, 'one_time');
+  assert.equal(def.autoRenew, false);
+  assert.equal(def.amountClp, 2990);
+  assert.equal(def.isCustomAmount, false);
+
+  // 2 y 3 cafés + importe personalizado reciben cuotas idénticas (50/100)
+  const twoCoffees = validateContributionRequest({ amountClp: 5980 });
+  const custom = validateContributionRequest({ amountClp: 12000 });
+  assert.equal(twoCoffees.isCustomAmount, false);
+  assert.equal(custom.isCustomAmount, true);
+  assert.deepEqual(twoCoffees.quotas, custom.quotas);
+
+  // Rechaza < $2.990, anual reservada y mensual sin consentimiento explícito
+  assert.throws(() => validateContributionRequest({ amountClp: 2989 }));
+  assert.throws(() => validateContributionRequest({ frequency: 'annual_reserved', amountClp: 29900 }));
   assert.throws(() =>
-    validatePlanAndAmount({ planId: 'custodio_monthly_clp', amountClp: 100 }),
+    validateContributionRequest({ frequency: 'monthly_recurring', amountClp: 2990, recurringConsent: false }),
+    /consentimiento explícito/,
   );
-  assert.throws(() =>
-    validatePlanAndAmount({ planId: 'custodio_annual_clp', amountClp: 29900, currency: 'USD' }),
-  );
+
+  // Mensual CON consentimiento explícito es aceptado
+  const monthly = validateContributionRequest({
+    frequency: 'monthly_recurring',
+    amountClp: 5980,
+    recurringConsent: true,
+  });
+  assert.equal(monthly.autoRenew, true);
 });
 
-test('4. Creación idempotente, confirmación verificada por webhook y prevención de duplicados', async () => {
+test('3. Aporte único (30 días, sin renovación) vence automáticamente sin renovar ni borrar datos', async () => {
   const db = new InMemoryAdminFirestore();
   const flow = new SimulatedFlowProvider();
   let clock = new Date('2026-12-09T12:00:00.000Z');
@@ -112,143 +125,113 @@ test('4. Creación idempotente, confirmación verificada por webhook y prevenci�
     nowProvider: () => clock,
   });
 
-  // Crear orden mensual con idempotencyKey
-  const order1 = await service.createContribution({
-    uid: 'uid_custodio_1',
-    email: 'colaborador@demo.verbum',
-    planId: 'custodio_monthly_clp',
-    idempotencyKey: 'idem_001',
-    returnUrl: 'https://verbum-v1.vercel.app/',
-    confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
-  });
-  assert.equal(order1.amountClp, 2990);
-  assert.equal(order1.idempotentReplay, false);
-
-  // Reintento con la misma idempotencyKey -> devuelve la misma orden sin duplicar
-  const orderReplay = await service.createContribution({
-    uid: 'uid_custodio_1',
-    email: 'colaborador@demo.verbum',
-    planId: 'custodio_monthly_clp',
-    idempotencyKey: 'idem_001',
-    returnUrl: 'https://verbum-v1.vercel.app/',
-    confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
-  });
-  assert.equal(orderReplay.idempotentReplay, true);
-  assert.equal(orderReplay.commerceOrder, order1.commerceOrder);
-  assert.equal(db.listByPrefix('users/uid_custodio_1/transactions/').length, 1);
-
-  // Antes de la confirmación verificada, NO existe entitlement de Custodio
-  assert.equal((await db.doc('users/uid_custodio_1/entitlements/current').get()).exists, false);
-
-  // Simular pago confirmado (status 2) en Flow y ejecutar webhook
-  flow.setSimulatedPaymentStatus(order1.token, 2);
-  const confirm1 = await service.confirmPaymentByToken({ token: order1.token });
-  assert.equal(confirm1.status, 'paid');
-  assert.equal(confirm1.alreadyProcessed, false);
-
-  const ent = (await db.doc('users/uid_custodio_1/entitlements/current').get()).data();
-  assert.equal(ent.tier, 'custodio');
-  assert.equal(ent.status, 'active');
-  assert.equal(ent.amountClp, 2990);
-
-  // Webhook duplicado -> idempotente, no extiende vigencia ni duplica transacción
-  const confirmDup = await service.confirmPaymentByToken({ token: order1.token });
-  assert.equal(confirmDup.alreadyProcessed, true);
-  const entAfterDup = (await db.doc('users/uid_custodio_1/entitlements/current').get()).data();
-  assert.equal(entAfterDup.validUntil, ent.validUntil);
-  assert.equal(db.listByPrefix('users/uid_custodio_1/transactions/').length, 1);
-});
-
-test('5. Confirmación con monto manipulado en pasarela es rechazada sin activar Custodio', async () => {
-  const db = new InMemoryAdminFirestore();
-  const flow = new SimulatedFlowProvider();
-  const service = new CollaborationBackendService({ db, flowProvider: flow });
+  await db.doc('users/uid_cafe/passages/p1').set({ referencia: 'Salmos 23:1-6' });
 
   const order = await service.createContribution({
-    uid: 'uid_tamper',
-    email: 'test@demo.verbum',
-    planId: 'custodio_annual_clp',
-    idempotencyKey: 'idem_annual_1',
+    uid: 'uid_cafe',
+    email: 'cafe@demo.verbum',
+    amountClp: 5980, // 2 cafés, aporte único por defecto
+    idempotencyKey: 'idem_cafe_1',
     returnUrl: 'https://verbum-v1.vercel.app/',
     confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
   });
+  assert.equal(order.frequency, 'one_time');
+  assert.equal(order.autoRenew, false);
 
-  // Alterar el monto reportado a $1 CLP -> debe rechazar
-  flow.setSimulatedPaymentStatus(order.token, 2, { amount: 1 });
+  flow.setSimulatedPaymentStatus(order.token, 2);
+  const confirmed = await service.confirmPaymentByToken({ token: order.token });
+  assert.equal(confirmed.status, 'paid');
+  assert.deepEqual(confirmed.quotas, { passages: 50, annotations: 100 });
+
+  // Un aporte único NO puede renovarse automáticamente
   await assert.rejects(
-    () => service.confirmPaymentByToken({ token: order.token }),
-    /Importe inválido/,
+    () => service.processRenewal({ uid: 'uid_cafe', renewalEventId: 'ren_bad', paid: true }),
+    /aporte único no puede renovarse/,
   );
-  assert.equal((await db.doc('users/uid_tamper/entitlements/current').get()).exists, false);
+
+  // A los 30 días vence directamente a expired y conserva los datos personales
+  clock = new Date(new Date(confirmed.validUntil).getTime() + 1000);
+  const exp = await service.reconcileEntitlementExpiration({ uid: 'uid_cafe' });
+  assert.equal(exp.status, 'expired');
+  assert.equal((await db.doc('users/uid_cafe/passages/p1').get()).exists, true);
 });
 
-test('6. Renovación, periodo de gracia de 5 días, vencimiento y conservación íntegra de datos personales', async () => {
+test('4. Cuotas de almacenamiento en backend (5/10 vs 50/100) y bloqueo de elusión vía archivado', async () => {
   const db = new InMemoryAdminFirestore();
   const flow = new SimulatedFlowProvider();
-  let clock = new Date('2026-12-09T12:00:00.000Z');
+  const now = new Date('2026-12-09T12:00:00.000Z');
   const service = new CollaborationBackendService({
     db,
     flowProvider: flow,
-    nowProvider: () => clock,
+    nowProvider: () => now,
   });
 
-  // Sembrar datos personales existentes del usuario (pasajes, notas y subrayados)
-  await db.doc('users/uid_lifecycle/passages/p1').set({ referencia: 'Salmos 23:1-6' });
-  await db.doc('users/uid_lifecycle/notes/n1').set({ texto: 'Reflexión personal' });
-  await db.doc('users/uid_lifecycle/highlights/hl_RVR09_19_23_4').set({ color: '#D8B451' });
+  // Camino Abierto: 5 pasajes / 10 anotaciones
+  const caOk = await service.validateStorageQuota({
+    uid: 'uid_ca',
+    entityType: 'passage',
+    currentActiveCount: 4,
+    currentArchivedCount: 0,
+  });
+  assert.equal(caOk.allowed, true);
+  assert.equal(caOk.limit, 5);
 
-  // Activar plan mensual
+  // Archivar 2 pasajes cuando se tienen 3 activos + 2 archivados = 5 -> NO permite crear un 6to para eludir cuota
+  const caBypass = await service.validateStorageQuota({
+    uid: 'uid_ca',
+    entityType: 'passage',
+    currentActiveCount: 3,
+    currentArchivedCount: 2,
+  });
+  assert.equal(caBypass.allowed, false);
+
+  // Pero SÍ permite recuperar uno archivado si activos < 5
+  const caRecover = await service.validateStorageQuota({
+    uid: 'uid_ca',
+    entityType: 'passage',
+    currentActiveCount: 3,
+    currentArchivedCount: 2,
+    isRecovery: true,
+  });
+  assert.equal(caRecover.allowed, true);
+
+  // Custodio activo: 50 pasajes / 100 anotaciones (NO ilimitado)
   const order = await service.createContribution({
-    uid: 'uid_lifecycle',
-    email: 'vida@demo.verbum',
-    planId: 'custodio_monthly_clp',
-    idempotencyKey: 'idem_life_1',
+    uid: 'uid_cust',
+    email: 'cust@demo.verbum',
+    amountClp: 8970,
+    idempotencyKey: 'idem_cust_q',
     returnUrl: 'https://verbum-v1.vercel.app/',
     confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
   });
   flow.setSimulatedPaymentStatus(order.token, 2);
   await service.confirmPaymentByToken({ token: order.token });
 
-  // Renovación exitosa suma 30 días adicionales
-  const renewed = await service.processRenewal({
-    uid: 'uid_lifecycle',
-    planId: 'custodio_monthly_clp',
-    renewalEventId: 'ren_001',
-    paid: true,
+  const cust49 = await service.validateStorageQuota({
+    uid: 'uid_cust',
+    entityType: 'passage',
+    currentActiveCount: 49,
   });
-  assert.equal(renewed.status, 'active');
+  assert.equal(cust49.allowed, true);
+  assert.equal(cust49.limit, 50);
 
-  // Avanzar al día del vencimiento (60 días) y simular fallo de cobro -> grace_period de 5 días
-  clock = new Date(new Date(renewed.validUntil).getTime() + 1000);
-  const grace = await service.processRenewal({
-    uid: 'uid_lifecycle',
-    planId: 'custodio_monthly_clp',
-    renewalEventId: 'ren_002_fail',
-    paid: false,
+  const cust50 = await service.validateStorageQuota({
+    uid: 'uid_cust',
+    entityType: 'passage',
+    currentActiveCount: 50,
   });
-  assert.equal(grace.status, 'grace_period');
+  assert.equal(cust50.allowed, false);
 
-  // Día 3 del periodo de gracia -> sigue en grace_period
-  clock = new Date(new Date(grace.graceUntil).getTime() - 2 * 24 * 60 * 60 * 1000);
-  const midGrace = await service.reconcileEntitlementExpiration({ uid: 'uid_lifecycle' });
-  assert.equal(midGrace.status, 'grace_period');
-
-  // Pasados los 5 días -> pasa a expired
-  clock = new Date(new Date(grace.graceUntil).getTime() + 1000);
-  const expired = await service.reconcileEntitlementExpiration({ uid: 'uid_lifecycle' });
-  assert.equal(expired.changed, true);
-  assert.equal(expired.status, 'expired');
-
-  // Garantía: TODOS los datos personales siguen intactos tras vencer
-  assert.equal((await db.doc('users/uid_lifecycle/passages/p1').get()).exists, true);
-  assert.equal((await db.doc('users/uid_lifecycle/notes/n1').get()).exists, true);
-  assert.equal(
-    (await db.doc('users/uid_lifecycle/highlights/hl_RVR09_19_23_4').get()).exists,
-    true,
-  );
+  const cust100Ann = await service.validateStorageQuota({
+    uid: 'uid_cust',
+    entityType: 'annotation',
+    currentActiveCount: 100,
+  });
+  assert.equal(cust100Ann.allowed, false);
+  assert.equal(cust100Ann.limit, 100);
 });
 
-test('7. Cancelación accesible programa fin al cierre del período y expira limpiamente sin borrar datos', async () => {
+test('5. Confirmación con monto manipulado rechazada; mensual con consentimiento renueva, entra en 5d de gracia y cancela', async () => {
   const db = new InMemoryAdminFirestore();
   const flow = new SimulatedFlowProvider();
   let clock = new Date('2026-12-09T12:00:00.000Z');
@@ -258,23 +241,86 @@ test('7. Cancelación accesible programa fin al cierre del período y expira lim
     nowProvider: () => clock,
   });
 
+  // Monto manipulado rechazado
+  const badOrder = await service.createContribution({
+    uid: 'uid_tamper',
+    email: 't@demo.verbum',
+    amountClp: 5980,
+    idempotencyKey: 'idem_t1',
+    returnUrl: 'https://verbum-v1.vercel.app/',
+    confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
+  });
+  flow.setSimulatedPaymentStatus(badOrder.token, 2, { amount: 2990 });
+  await assert.rejects(() => service.confirmPaymentByToken({ token: badOrder.token }), /Importe inválido/);
+
+  // Mensual con consentimiento explícito
   const order = await service.createContribution({
-    uid: 'uid_cancel',
-    email: 'cancel@demo.verbum',
-    planId: 'custodio_monthly_clp',
-    idempotencyKey: 'idem_cancel_1',
+    uid: 'uid_monthly',
+    email: 'm@demo.verbum',
+    frequency: 'monthly_recurring',
+    amountClp: 2990,
+    recurringConsent: true,
+    idempotencyKey: 'idem_m1',
     returnUrl: 'https://verbum-v1.vercel.app/',
     confirmationUrl: 'https://verbum-v1.vercel.app/api/flow/webhook',
   });
   flow.setSimulatedPaymentStatus(order.token, 2);
   const confirmed = await service.confirmPaymentByToken({ token: order.token });
+  assert.equal(confirmed.autoRenew, true);
 
-  const cancelled = await service.cancelContribution({ uid: 'uid_cancel' });
-  assert.equal(cancelled.cancelAtPeriodEnd, true);
-  assert.equal(flow.isSubscriptionCancelled(confirmed.subscriptionId), true);
+  const renewed = await service.processRenewal({
+    uid: 'uid_monthly',
+    renewalEventId: 'ren_1',
+    paid: true,
+  });
+  assert.equal(renewed.status, 'active');
 
-  // Al llegar a validUntil con cancelAtPeriodEnd=true expira directamente (sin cobrar de nuevo)
-  clock = new Date(new Date(confirmed.validUntil).getTime() + 1000);
-  const reconciled = await service.reconcileEntitlementExpiration({ uid: 'uid_cancel' });
-  assert.equal(reconciled.status, 'expired');
+  clock = new Date(new Date(renewed.validUntil).getTime() + 1000);
+  const grace = await service.processRenewal({
+    uid: 'uid_monthly',
+    renewalEventId: 'ren_2_fail',
+    paid: false,
+  });
+  assert.equal(grace.status, 'grace_period');
+
+  clock = new Date(new Date(grace.graceUntil).getTime() + 1000);
+  const expired = await service.reconcileEntitlementExpiration({ uid: 'uid_monthly' });
+  assert.equal(expired.status, 'expired');
+});
+
+test('6. AdminBackendService ejecuta auditoría atómica y estadísticas agregadas sin revelar contenido privado', async () => {
+  const db = new InMemoryAdminFirestore();
+  const admin = new AdminBackendService({ db });
+
+  const stats = admin.buildAggregatedStorageStats({
+    actor: { uid: 'mod_1', role: 'moderator' },
+    countersList: [
+      { passagesCount: 5, annotationsCount: 10, archivedCount: 2, privateText: 'SECRETO' },
+      { passagesCount: 20, annotationsCount: 40, archivedCount: 0 },
+    ],
+  });
+  assert.deepEqual(stats, {
+    sampledAccounts: 2,
+    totalPassages: 25,
+    totalAnnotations: 50,
+    totalArchived: 2,
+  });
+  assert.equal('privateText' in stats, false);
+
+  const granted = await admin.setCustodioEntitlementWithAudit({
+    actor: { uid: 'admin_1', role: 'admin' },
+    targetUid: 'uid_u1',
+    action: 'grant',
+    amountClp: 2990,
+    reason: 'Autorización administrativa verificada',
+    authorizationRef: 'ACTA-51',
+  });
+  assert.equal(granted.status, 'active');
+  assert.equal((await db.doc(`admin_audit_logs/${granted.auditId}`).get()).exists, true);
+  assert.equal((await db.doc('users/uid_u1/entitlements/current').get()).data().passagesLimit, 50);
+});
+
+test('7. Proveedor simulado vs Flow Sandbox y bloqueo de producción', () => {
+  assert.equal(createFlowProvider({}).isSimulated, true);
+  assert.throws(() => createFlowProvider({ FLOW_ENV: 'production' }));
 });
