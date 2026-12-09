@@ -82,7 +82,16 @@ class FirestoreSyncService {
   final Set<String> _inFlightFlushUids = <String>{};
   final Set<String> _resyncRequestedUids = <String>{};
   final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
+  final Map<String, Timer> _cooldownFlushTimers = <String, Timer>{};
   final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
+
+  @visibleForTesting
+  void cancelCooldownTimers() {
+    for (final timer in _cooldownFlushTimers.values) {
+      timer.cancel();
+    }
+    _cooldownFlushTimers.clear();
+  }
 
   static const Duration _timeout = Duration(seconds: 10);
   Duration get _effectiveTimeout => _timeoutOverride ?? _timeout;
@@ -264,14 +273,28 @@ class FirestoreSyncService {
     if (respectCooldown) {
       final last = _lastFlushAttemptByUid[activeUid];
       if (last != null && now.difference(last) < cooldown) {
+        final remainingDelay = cooldown - now.difference(last);
+        if (!_cooldownFlushTimers.containsKey(activeUid)) {
+          _cooldownFlushTimers[activeUid] = Timer(remainingDelay, () {
+            _cooldownFlushTimers.remove(activeUid);
+            if (_uid != activeUid) return;
+            unawaited(
+              flushPendingOperations(respectCooldown: false).catchError((Object e) {
+                debugPrint('FirestoreSyncService post-cooldown flush warning: $e');
+                return 0;
+              }),
+            );
+          });
+        }
         return 0;
       }
     }
 
+    _cooldownFlushTimers.remove(activeUid)?.cancel();
     _inFlightFlushUids.add(activeUid);
     _lastFlushAttemptByUid[activeUid] = now;
     try {
-      return await _queue.flush((op) async {
+      final synced = await _queue.flush((op) async {
         // Respetar el UID activo: si cerró sesión o cambió de cuenta, detener nuevas escrituras
         if (_uid != activeUid) {
           throw StateError('UID activo cambió durante flushPendingOperations');
@@ -339,6 +362,16 @@ class FirestoreSyncService {
             break;
         }
       }, uid: activeUid);
+      // Si la cola elegible quedó vacía (éxito online), liberar cooldown para
+      // que escrituras consecutivas online sincronicen sin espera.
+      final afterQueue = await _queue.loadQueue(uid: activeUid);
+      final hasRemainingEligible = afterQueue.any(
+        (op) => !op.isDeadLetter && !op.isAmbiguousLegacy,
+      );
+      if (!hasRemainingEligible) {
+        _lastFlushAttemptByUid.remove(activeUid);
+      }
+      return synced;
     } finally {
       _inFlightFlushUids.remove(activeUid);
       if (_resyncRequestedUids.remove(activeUid) && _uid == activeUid) {
@@ -611,6 +644,102 @@ class FirestoreSyncService {
     }
   }
 
+  /// Registra durablemente la creación o edición de un pasaje guardado en
+  /// `SyncQueueService` (*write-ahead*) antes de confirmar al usuario y dispara
+  /// la sincronización en background por la cola serializada con control de
+  /// revisiones (R1/R5/R8/R9).
+  ///
+  /// Garantiza que cerrar o recargar la app antes del timeout remoto nunca pierda
+  /// la operación, conservando `remote_id`, `verse_keys`, identidades canónicas
+  /// y respetando tombstones locales.
+  Future<String> enqueueAndSyncPassageUpsert(SavedPassage passage) async {
+    if (!_hasUser) return '';
+
+    // Validar selección antes de encolar para impedir estados inválidos
+    _validatePassageSelectionOrThrow(passage);
+
+    final docId = (passage.remoteId != null && passage.remoteId!.trim().isNotEmpty)
+        ? passage.remoteId!.trim()
+        : IdGenerator.deterministicId(
+            'psg',
+            '${passage.canonicalRangeKey}|${passage.fechaGuardado.toIso8601String()}',
+          );
+
+    // Respetar tombstones locales para no resucitar un pasaje eliminado
+    final deletedIds = await _getDeletedPassageIds();
+    if (deletedIds.contains(docId)) {
+      debugPrint(
+        'FirestoreSyncService enqueueAndSyncPassageUpsert omitido: $docId tiene tombstone de eliminación.',
+      );
+      return '';
+    }
+
+    final now = passage.updatedAt ?? DateTime.now();
+    final nowIso = now.toIso8601String();
+    final payload = {
+      ...passage
+          .copyWith(remoteId: docId, updatedAt: now)
+          .toExtendedMap(),
+      'uid': _uid,
+      'remote_id': docId,
+      'updated_at': nowIso,
+      'deleted': false,
+    };
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'passage',
+      entityId: docId,
+      canonicalKey: passage.canonicalStartKey,
+      operation: 'upsert',
+      payload: payload,
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: true).catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncPassageUpsert flush: $e');
+        return 0;
+      }),
+    );
+    return docId;
+  }
+
+  /// Registra durablemente el tombstone local y la eliminación remota de un pasaje
+  /// guardado en `SyncQueueService` (*write-ahead*) por `remote_id` y `UID` antes
+  /// de confirmar al usuario, disparando la sincronización en background sin
+  /// bloquear la interfaz.
+  Future<bool> enqueueAndSyncPassageDelete(String docId) async {
+    if (!_hasUser) return false;
+    final cleanId = docId.trim();
+    if (cleanId.isEmpty) return false;
+
+    await markPassageDeletedLocally(cleanId);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final tombstonePayload = {
+      'uid': _uid,
+      'remote_id': cleanId,
+      'deleted': true,
+      'deleted_at': nowIso,
+      'updated_at': nowIso,
+    };
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'passage',
+      entityId: cleanId,
+      operation: 'delete',
+      payload: tombstonePayload,
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: true).catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncPassageDelete flush: $e');
+        return 0;
+      }),
+    );
+    return true;
+  }
+
   Future<String> savePassage(SavedPassage passage) async {
     if (!_hasUser) return '';
 
@@ -803,6 +932,116 @@ class FirestoreSyncService {
       return true;
     }
     return false;
+  }
+
+  /// Registra durablemente la creación, cambio de color o recreación de un subrayado
+  /// en `SyncQueueService` (*write-ahead*) antes de confirmar al usuario y dispara
+  /// la sincronización en background por la cola serializada con control de revisiones
+  /// (R1/R4/R8/R9).
+  ///
+  /// Garantiza que cerrar o recargar la app antes del timeout remoto nunca pierda
+  /// la operación y conserva `remote_id` determinista, `canonical_key` y `uid`.
+  Future<String> enqueueAndSyncHighlightUpsert(
+    Map<String, dynamic> hlMap, {
+    VerseIdentity? identity,
+    Duration cooldown = const Duration(seconds: 5),
+  }) async {
+    if (!_hasUser) return '';
+
+    final resolvedIdentity = _extractWriteIdentity(hlMap, identity);
+    if (_isAmbiguousWithoutIdentity(hlMap, resolvedIdentity)) {
+      debugPrint(
+        'FirestoreSyncService enqueueAndSyncHighlightUpsert bloqueado: ID legado ambiguo (${hlMap['versiculo_id']}) sin VerseIdentity.',
+      );
+      return '';
+    }
+
+    final versiculoId = hlMap['versiculo_id'] ?? resolvedIdentity?.legacyNumericId;
+    final docId = resolvedIdentity != null
+        ? resolvedIdentity.remoteDocId('hl')
+        : ((hlMap['remote_id'] as String?) ??
+            (versiculoId != null
+                ? 'hl_v_$versiculoId'
+                : IdGenerator.deterministicId(
+                    'hl',
+                    '${hlMap['versiculo_id']}|${hlMap['color']}|${hlMap['fecha_creacion']}',
+                  )));
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final payload = <String, dynamic>{
+      ...hlMap,
+      'versiculo_id': ?versiculoId,
+      if (resolvedIdentity != null) ...{
+        'canonical_key': resolvedIdentity.canonicalKey,
+        'edition_code': resolvedIdentity.editionCode,
+        'schema_version': resolvedIdentity.schemaVersion,
+        'libro_id': resolvedIdentity.libroId,
+        'capitulo': resolvedIdentity.capitulo,
+        'versiculo': resolvedIdentity.versiculo,
+      },
+      'uid': _uid,
+      'remote_id': docId,
+      'updated_at': nowIso,
+    };
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'highlight',
+      entityId: docId,
+      canonicalKey: resolvedIdentity?.canonicalKey,
+      operation: 'upsert',
+      payload: payload,
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: true, cooldown: cooldown)
+          .catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncHighlightUpsert flush: $e');
+        return 0;
+      }),
+    );
+    return docId;
+  }
+
+  /// Registra durablemente la eliminación de un subrayado en `SyncQueueService`
+  /// (*write-ahead*) usando exclusivamente el ID remoto determinista derivado de
+  /// [VerseIdentity], disparando la sincronización en background sin bloquear la UI.
+  Future<bool> enqueueAndSyncHighlightDelete(
+    VerseIdentity identity, {
+    Duration cooldown = const Duration(seconds: 5),
+  }) async {
+    if (!_hasUser) return false;
+    final docId = identity.remoteDocId('hl');
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    await _queue.enqueue(
+      uid: _uid,
+      entityType: 'highlight',
+      entityId: docId,
+      canonicalKey: identity.canonicalKey,
+      operation: 'delete',
+      payload: {
+        'uid': _uid,
+        'remote_id': docId,
+        'canonical_key': identity.canonicalKey,
+        'edition_code': identity.editionCode,
+        'schema_version': identity.schemaVersion,
+        'libro_id': identity.libroId,
+        'capitulo': identity.capitulo,
+        'versiculo': identity.versiculo,
+        'deleted_at': nowIso,
+        'updated_at': nowIso,
+      },
+    );
+
+    unawaited(
+      flushPendingOperations(respectCooldown: true, cooldown: cooldown)
+          .catchError((Object e) {
+        debugPrint('FirestoreSyncService enqueueAndSyncHighlightDelete flush: $e');
+        return 0;
+      }),
+    );
+    return true;
   }
 
   /// Guarda un subrayado en `users/{uid}/highlights` utilizando identidad canónica.

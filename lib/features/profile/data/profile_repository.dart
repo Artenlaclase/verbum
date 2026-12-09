@@ -265,32 +265,128 @@ class ProfileRepository {
 
   // ==================== PASAJES GUARDADOS (REQUIERE SESIÓN) ====================
 
-  Future<List<SavedPassage>> getSavedPassages({
+  Future<bool> _hasPendingPassageOps(String? uid) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return false;
+    final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+    return pending.any(
+      (op) => op.entityType == 'passage' && !op.requiresManualReview,
+    );
+  }
+
+  /// Reconcilia una lista de pasajes guardados con las operaciones pendientes en
+  /// `SyncQueueService` y los tombstones locales para garantizar consistencia
+  /// inmediata (*read-your-own-writes*) sin esperar a Firestore ni F5 (R9).
+  Future<List<SavedPassage>> _applyPendingPassageQueueOverlay(
+    List<SavedPassage> basePassages, {
+    required String? uid,
+    String? etiqueta,
+    String? editionCode,
+    Set<String>? deletedIds,
+  }) async {
+    final cleanUid = uid?.trim();
+    final normEdition = editionCode?.trim().toUpperCase();
+    final tombstoneIds = <String>{
+      if (deletedIds != null) ...deletedIds,
+      if (deletedIds == null && cleanUid != null && cleanUid.isNotEmpty)
+        ...await FirestoreSyncService.getDeletedPassageIdsForUid(cleanUid),
+    };
+
+    final effectiveDeletedIds = <String>{...tombstoneIds};
+    final upsertsByRemoteId = <String, SavedPassage>{};
+
+    if (cleanUid != null && cleanUid.isNotEmpty) {
+      final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+      final passageOps = pending
+          .where((op) => op.entityType == 'passage' && !op.requiresManualReview)
+          .toList();
+      for (final op in passageOps) {
+        if (op.operation == 'delete') {
+          effectiveDeletedIds.add(op.entityId);
+          upsertsByRemoteId.remove(op.entityId);
+        } else if (op.operation == 'upsert') {
+          if (tombstoneIds.contains(op.entityId)) continue;
+          effectiveDeletedIds.remove(op.entityId);
+          try {
+            final mergedMap = Map<String, dynamic>.from(op.payload)
+              ..['remote_id'] = op.entityId;
+            upsertsByRemoteId[op.entityId] = SavedPassage.fromMap(mergedMap);
+          } catch (_) {}
+        }
+      }
+    }
+
+    bool matchesFilters(SavedPassage p) {
+      if (etiqueta != null && etiqueta != 'Todos' && p.etiqueta != etiqueta) {
+        return false;
+      }
+      if (normEdition != null && p.editionCode != normEdition) {
+        return false;
+      }
+      return true;
+    }
+
+    final result = <SavedPassage>[];
+    final seenRemoteIds = <String>{};
+    for (final passage in basePassages) {
+      final rid = passage.remoteId?.trim();
+      if (rid != null && rid.isNotEmpty) {
+        if (effectiveDeletedIds.contains(rid)) continue;
+        if (upsertsByRemoteId.containsKey(rid)) {
+          final updated = upsertsByRemoteId.remove(rid)!;
+          seenRemoteIds.add(rid);
+          if (matchesFilters(updated)) {
+            result.add(updated);
+          }
+          continue;
+        }
+        seenRemoteIds.add(rid);
+      }
+      if (matchesFilters(passage)) {
+        result.add(passage);
+      }
+    }
+
+    for (final entry in upsertsByRemoteId.entries) {
+      if (!seenRemoteIds.contains(entry.key) && matchesFilters(entry.value)) {
+        result.add(entry.value);
+      }
+    }
+
+    result.sort((a, b) => b.fechaGuardado.compareTo(a.fechaGuardado));
+    return result;
+  }
+
+  /// Hidrata la caché local Web (`passagesPrefsKeyForUid`) con el snapshot
+  /// reconciliado para que lecturas y validaciones offline dispongan del estado completo.
+  Future<void> _hydratePassagesWebCache(
+    List<SavedPassage> passages, {
+    required String? uid,
+  }) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded =
+          passages.map((p) => jsonEncode(p.toExtendedMap())).toList();
+      await prefs.setStringList(passagesPrefsKeyForUid(cleanUid), encoded);
+    } catch (e) {
+      debugPrint('ProfileRepository _hydratePassagesWebCache warning: $e');
+    }
+  }
+
+  Future<List<SavedPassage>> _getLocalSavedPassages({
     String? etiqueta,
     String? editionCode,
   }) async {
-    // Sin sesión activa no se muestran ni guardan pasajes
-    if (!_isAuthenticated) return [];
     final normEdition = editionCode?.trim().toUpperCase();
-
-    // 1. Firestore
-    try {
-      final cloudPassages = await _firestore.getSavedPassages(
-        etiqueta: etiqueta,
-        editionCode: normEdition,
-      );
-      if (cloudPassages.isNotEmpty) return cloudPassages;
-    } catch (e) {
-      debugPrint('ProfileRepository getSavedPassages Firestore fallback: $e');
-    }
-
     final prefs = await SharedPreferences.getInstance();
     final uid = _currentUid;
     final deletedIds = (uid != null && uid.isNotEmpty)
         ? await FirestoreSyncService.getDeletedPassageIdsForUid(uid)
         : const <String>{};
 
-    // 2. SQLite (cuando hay base local disponible)
+    // 1. SQLite (cuando hay base local disponible)
     final db = await _getDatabase();
     if (db != null) {
       try {
@@ -300,24 +396,24 @@ class ProfileRepository {
           orderBy: 'fecha_guardado DESC, id DESC',
         );
         if (rows.isNotEmpty) {
-          var passages = rows
+          final passages = rows
               .map((m) => SavedPassage.fromMap(m))
               .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
               .toList();
-          if (etiqueta != null && etiqueta != 'Todos') {
-            passages = passages.where((p) => p.etiqueta == etiqueta).toList();
-          }
-          if (normEdition != null) {
-            passages = passages.where((p) => p.editionCode == normEdition).toList();
-          }
-          return passages;
+          return _applyPendingPassageQueueOverlay(
+            passages,
+            uid: uid,
+            etiqueta: etiqueta,
+            editionCode: normEdition,
+            deletedIds: deletedIds,
+          );
         }
       } catch (e) {
         debugPrint('ProfileRepository getSavedPassages SQLite warning: $e');
       }
     }
 
-    // 3. Respaldo local Web (SharedPreferences aislado por UID)
+    // 2. Respaldo local Web (SharedPreferences aislado por UID)
     final scopedKey = (uid != null && uid.isNotEmpty)
         ? passagesPrefsKeyForUid(uid)
         : 'verbum_saved_passages';
@@ -326,18 +422,65 @@ class ProfileRepository {
         ((uid != null && uid.isNotEmpty)
             ? (prefs.getStringList('verbum_saved_passages') ?? const <String>[])
             : const <String>[]);
-    var passages = listJson
+    final passages = listJson
         .map((str) => SavedPassage.fromMap(jsonDecode(str) as Map<String, dynamic>))
         .where((p) => p.remoteId == null || !deletedIds.contains(p.remoteId))
         .toList();
 
-    if (etiqueta != null && etiqueta != 'Todos') {
-      passages = passages.where((p) => p.etiqueta == etiqueta).toList();
+    return _applyPendingPassageQueueOverlay(
+      passages,
+      uid: uid,
+      etiqueta: etiqueta,
+      editionCode: normEdition,
+      deletedIds: deletedIds,
+    );
+  }
+
+  Future<List<SavedPassage>> getSavedPassages({
+    String? etiqueta,
+    String? editionCode,
+  }) async {
+    // Sin sesión activa no se muestran ni guardan pasajes
+    if (!_isAuthenticated) return [];
+    final normEdition = editionCode?.trim().toUpperCase();
+    final uid = _currentUid;
+
+    // Si hay operaciones de pasajes pendientes en cola, devolver estado local + overlay
+    // de inmediato para garantizar UI reactiva sin bloquearse esperando a Firestore (R9).
+    if (await _hasPendingPassageOps(uid)) {
+      return _getLocalSavedPassages(
+        etiqueta: etiqueta,
+        editionCode: normEdition,
+      );
     }
-    if (normEdition != null) {
-      passages = passages.where((p) => p.editionCode == normEdition).toList();
+
+    // 1. Firestore (con reconciliación de cola pendiente e hidratación de caché Web)
+    try {
+      final cloudPassages = await _firestore.getSavedPassages(
+        etiqueta: etiqueta,
+        editionCode: normEdition,
+      );
+      if (cloudPassages.isNotEmpty) {
+        final reconciled = await _applyPendingPassageQueueOverlay(
+          cloudPassages,
+          uid: uid,
+          etiqueta: etiqueta,
+          editionCode: normEdition,
+        );
+        if ((etiqueta == null || etiqueta == 'Todos') && normEdition == null) {
+          await _hydratePassagesWebCache(reconciled, uid: uid);
+        }
+        return reconciled;
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository getSavedPassages Firestore fallback: $e');
     }
-    return passages;
+
+    // 2. Fallback local (SQLite / Web SharedPreferences + overlay de cola pendiente)
+    return _getLocalSavedPassages(
+      etiqueta: etiqueta,
+      editionCode: normEdition,
+    );
   }
 
   /// Localiza pasajes guardados en el Relicario cuya referencia canónica o rango incluya [canonicalKey].
@@ -398,7 +541,7 @@ class ProfileRepository {
     // Validar antes de tocar cualquier almacenamiento para no corromper registros previos
     _validatePassageSelectionOrThrow(passage);
 
-    final existing = await getSavedPassages();
+    final existing = await _getLocalSavedPassages();
     SavedPassage? existingMatch;
     if (passage.remoteId != null && passage.remoteId!.isNotEmpty) {
       for (final p in existing) {
@@ -414,16 +557,35 @@ class ProfileRepository {
     if (!isEdit) {
       UserEntitlement entitlement = UserEntitlement.caminoAbierto();
       try {
-        entitlement = await EntitlementService.instance.getCurrentEntitlement();
-      } catch (_) {
+        final loader = _entitlementProviderOverride ??
+            EntitlementService.instance.getCurrentEntitlement;
+        entitlement = await loader().timeout(_entitlementTimeout);
+      } catch (e) {
+        // Fail-closed: si Firestore/entitlement no responde a tiempo, aplicar límite gratuito
+        // sin bloquear indefinidamente la persistencia local offline.
+        debugPrint('ProfileRepository savePassage entitlement fail-closed: $e');
         entitlement = UserEntitlement.caminoAbierto();
       }
-      if (!entitlement.isCustodio &&
-          existing.length >= VerbumPlanLimits.maxFreePassages) {
-        throw const PlanLimitExceededException(
-          feature: 'pasajes guardados',
-          limit: VerbumPlanLimits.maxFreePassages,
-        );
+      if (!entitlement.isCustodio) {
+        var currentCount = existing.length;
+        if (currentCount == 0 && !(await _hasPendingPassageOps(_currentUid))) {
+          try {
+            final cloudPassages = await _firestore
+                .getSavedPassages()
+                .timeout(_entitlementTimeout);
+            if (cloudPassages.length > currentCount) {
+              currentCount = cloudPassages.length;
+            }
+          } catch (e) {
+            debugPrint('ProfileRepository savePassage cloud count warning: $e');
+          }
+        }
+        if (currentCount >= VerbumPlanLimits.maxFreePassages) {
+          throw const PlanLimitExceededException(
+            feature: 'pasajes guardados',
+            limit: VerbumPlanLimits.maxFreePassages,
+          );
+        }
       }
     }
 
@@ -486,12 +648,11 @@ class ProfileRepository {
     listJson.insert(0, jsonEncode(enriched.toExtendedMap()));
     await prefs.setStringList(scopedKey, listJson);
 
-    unawaited(
-      _firestore.savePassage(enriched).catchError((Object e) {
-        debugPrint('ProfileRepository savePassage Firestore warning: $e');
-        return '';
-      }),
-    );
+    try {
+      await _firestore.enqueueAndSyncPassageUpsert(enriched);
+    } catch (e) {
+      debugPrint('ProfileRepository savePassage Firestore queue warning: $e');
+    }
     return id;
   }
 
@@ -504,11 +665,20 @@ class ProfileRepository {
     var resolved = updated;
     if ((resolved.remoteId == null || resolved.remoteId!.isEmpty) &&
         resolved.id != null) {
-      final existing = await getSavedPassages();
-      for (final p in existing) {
+      final localExisting = await _getLocalSavedPassages();
+      for (final p in localExisting) {
         if (p.id == resolved.id && p.remoteId != null && p.remoteId!.isNotEmpty) {
           resolved = resolved.copyWith(remoteId: p.remoteId);
           break;
+        }
+      }
+      if (resolved.remoteId == null || resolved.remoteId!.isEmpty) {
+        final existing = await getSavedPassages();
+        for (final p in existing) {
+          if (p.id == resolved.id && p.remoteId != null && p.remoteId!.isNotEmpty) {
+            resolved = resolved.copyWith(remoteId: p.remoteId);
+            break;
+          }
         }
       }
     }
@@ -585,7 +755,7 @@ class ProfileRepository {
       await prefs.setStringList(key, listJson);
     }
 
-    // Registrar tombstone local unificado por UID y soft-delete remoto por remoteId
+    // Registrar tombstone local unificado por UID y encolado durable (write-ahead) por remoteId
     if (resolvedRemoteId != null) {
       if (uid != null && uid.isNotEmpty) {
         await FirestoreSyncService.markPassageDeletedLocallyForUid(
@@ -594,9 +764,9 @@ class ProfileRepository {
         );
       }
       try {
-        await _firestore.deletePassage(resolvedRemoteId!);
+        await _firestore.enqueueAndSyncPassageDelete(resolvedRemoteId!);
       } catch (e) {
-        debugPrint('ProfileRepository deleteSavedPassage Firestore warning: $e');
+        debugPrint('ProfileRepository deleteSavedPassage Firestore queue warning: $e');
       }
     }
   }
@@ -1512,6 +1682,247 @@ class ProfileRepository {
     return notes;
   }
 
+  bool _highlightMapMatchesChapter(
+    Map<String, dynamic> map, {
+    required int libroId,
+    required int capitulo,
+    String? canonicalKey,
+  }) {
+    final rawKey = (canonicalKey ?? map['canonical_key'] as String?)?.trim();
+    if (rawKey != null && rawKey.isNotEmpty) {
+      try {
+        final parsed = VerseIdentity.parseCanonicalKey(rawKey);
+        return parsed.libroId == libroId && parsed.capitulo == capitulo;
+      } catch (_) {}
+    }
+    final mapLibro = map['libro_id'];
+    final mapCap = map['capitulo'];
+    if (mapLibro is int && mapCap is int) {
+      return mapLibro == libroId && mapCap == capitulo;
+    }
+    final vid = map['versiculo_id'];
+    if (vid is int) {
+      final primaryPrefix = libroId * 100000 + capitulo * 1000;
+      final legacyPrefix = libroId * 1000000 + capitulo * 1000;
+      return (vid >= primaryPrefix && vid < primaryPrefix + 1000) ||
+          (vid >= legacyPrefix && vid < legacyPrefix + 1000);
+    }
+    return false;
+  }
+
+  Future<bool> _hasPendingHighlightOpsForChapter(
+    String? uid,
+    int libroId,
+    int capitulo,
+  ) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return false;
+    final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+    return pending.any(
+      (op) =>
+          op.entityType == 'highlight' &&
+          !op.requiresManualReview &&
+          _highlightMapMatchesChapter(
+            op.payload,
+            libroId: libroId,
+            capitulo: capitulo,
+            canonicalKey: op.canonicalKey,
+          ),
+    );
+  }
+
+  /// Reconcilia los subrayados de un capítulo con las operaciones pendientes en
+  /// `SyncQueueService` (*read-your-own-writes*) sin esperar a Firestore ni F5 (R9).
+  Future<List<UserHighlight>> _applyPendingHighlightQueueOverlay(
+    List<UserHighlight> baseHighlights, {
+    required String? uid,
+    required int libroId,
+    required int capitulo,
+  }) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return baseHighlights;
+
+    final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+    final chapterOps = pending
+        .where(
+          (op) =>
+              op.entityType == 'highlight' &&
+              !op.requiresManualReview &&
+              _highlightMapMatchesChapter(
+                op.payload,
+                libroId: libroId,
+                capitulo: capitulo,
+                canonicalKey: op.canonicalKey,
+              ),
+        )
+        .toList();
+    if (chapterOps.isEmpty) return baseHighlights;
+
+    final deletedKeys = <String>{};
+    final upsertsByKey = <String, UserHighlight>{};
+    for (final op in chapterOps) {
+      final key = (op.canonicalKey?.trim().isNotEmpty == true)
+          ? op.canonicalKey!.trim()
+          : op.entityId;
+      if (op.operation == 'delete') {
+        deletedKeys.add(key);
+        deletedKeys.add(op.entityId);
+        upsertsByKey.remove(key);
+        upsertsByKey.remove(op.entityId);
+      } else if (op.operation == 'upsert') {
+        deletedKeys.remove(key);
+        deletedKeys.remove(op.entityId);
+        try {
+          final mergedMap = Map<String, dynamic>.from(op.payload)
+            ..['remote_id'] = op.entityId;
+          final hl = UserHighlight.fromMap(mergedMap);
+          upsertsByKey[key] = hl;
+        } catch (_) {}
+      }
+    }
+
+    final result = <UserHighlight>[];
+    final seenKeys = <String>{};
+    for (final hl in baseHighlights) {
+      final cKey = hl.canonicalKey?.trim();
+      final rId = (cKey != null && cKey.isNotEmpty)
+          ? 'hl_${cKey.replaceAll(':', '_')}'
+          : 'hl_v_${hl.versiculoId}';
+      final lookupKey =
+          (cKey != null && cKey.isNotEmpty) ? cKey : rId;
+
+      if (deletedKeys.contains(lookupKey) || deletedKeys.contains(rId)) {
+        continue;
+      }
+      if (upsertsByKey.containsKey(lookupKey)) {
+        result.add(upsertsByKey.remove(lookupKey)!);
+        seenKeys.add(lookupKey);
+        continue;
+      }
+      if (upsertsByKey.containsKey(rId)) {
+        result.add(upsertsByKey.remove(rId)!);
+        seenKeys.add(rId);
+        seenKeys.add(lookupKey);
+        continue;
+      }
+      seenKeys.add(lookupKey);
+      result.add(hl);
+    }
+
+    for (final entry in upsertsByKey.entries) {
+      if (!seenKeys.contains(entry.key)) {
+        result.add(entry.value);
+      }
+    }
+
+    result.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
+    return result;
+  }
+
+  /// Hidrata en la caché local Web (`highlightsPrefsKeyForUid`) los subrayados del
+  /// capítulo consultado sin alterar los subrayados de otros capítulos.
+  Future<void> _hydrateHighlightsWebCacheForChapter(
+    List<UserHighlight> chapterHighlights, {
+    required String? uid,
+    required int libroId,
+    required int capitulo,
+  }) async {
+    final cleanUid = uid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = highlightsPrefsKeyForUid(cleanUid);
+      final existing = List<String>.from(prefs.getStringList(key) ?? const []);
+      existing.removeWhere((raw) {
+        try {
+          final m = jsonDecode(raw) as Map<String, dynamic>;
+          return _highlightMapMatchesChapter(
+            m,
+            libroId: libroId,
+            capitulo: capitulo,
+          );
+        } catch (_) {
+          return false;
+        }
+      });
+      for (final hl in chapterHighlights) {
+        final remoteId = hl.canonicalKey != null
+            ? 'hl_${hl.canonicalKey!.replaceAll(':', '_')}'
+            : 'hl_v_${hl.versiculoId}';
+        final map = <String, dynamic>{
+          ...hl.toExtendedMap(),
+          'uid': cleanUid,
+          'remote_id': remoteId,
+        };
+        existing.add(jsonEncode(map));
+      }
+      await prefs.setStringList(key, existing);
+    } catch (e) {
+      debugPrint('ProfileRepository _hydrateHighlightsWebCacheForChapter warning: $e');
+    }
+  }
+
+  Future<bool> _isHighlightAlreadyPresent({
+    required String? uid,
+    required int versiculoId,
+    required List<String> webEntries,
+    VerseIdentity? identity,
+  }) async {
+    final inWeb = webEntries.any((s) {
+      try {
+        final m = jsonDecode(s) as Map<String, dynamic>;
+        if (identity != null) {
+          return m['canonical_key'] == identity.canonicalKey;
+        }
+        return m['canonical_key'] == null && m['versiculo_id'] == versiculoId;
+      } catch (_) {
+        return false;
+      }
+    });
+    if (inWeb) return true;
+
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        final rows = identity != null
+            ? await db.query(
+                'subrayados',
+                columns: ['id'],
+                where: 'perfil_id = ? AND canonical_key = ?',
+                whereArgs: [1, identity.canonicalKey],
+                limit: 1,
+              )
+            : await db.query(
+                'subrayados',
+                columns: ['id'],
+                where: 'perfil_id = ? AND canonical_key IS NULL AND versiculo_id = ?',
+                whereArgs: [1, versiculoId],
+                limit: 1,
+              );
+        if (rows.isNotEmpty) return true;
+      } catch (_) {}
+    }
+
+    final cleanUid = uid?.trim();
+    if (cleanUid != null && cleanUid.isNotEmpty) {
+      final remoteId = identity != null
+          ? identity.remoteDocId('hl')
+          : 'hl_v_$versiculoId';
+      final pending = await SyncQueueService.instance.loadQueue(uid: cleanUid);
+      bool? pendingPresent;
+      for (final op in pending) {
+        if (op.entityType != 'highlight' || op.requiresManualReview) continue;
+        final matches = op.entityId == remoteId ||
+            (identity != null && op.canonicalKey == identity.canonicalKey);
+        if (!matches) continue;
+        pendingPresent = op.operation != 'delete';
+      }
+      if (pendingPresent == true) return true;
+    }
+
+    return false;
+  }
+
   Future<void> addHighlight(
     int versiculoId,
     String color, {
@@ -1523,18 +1934,13 @@ class ProfileRepository {
     final prefs = await SharedPreferences.getInstance();
     final prefsKey =
         (uid != null && uid.isNotEmpty) ? highlightsPrefsKeyForUid(uid) : 'verbum_highlights';
-    final existingList = prefs.getStringList(prefsKey) ?? [];
-    final alreadyHighlighted = existingList.any((s) {
-      try {
-        final m = jsonDecode(s) as Map<String, dynamic>;
-        if (identity != null) {
-          return m['canonical_key'] == identity.canonicalKey;
-        }
-        return m['canonical_key'] == null && m['versiculo_id'] == versiculoId;
-      } catch (_) {
-        return false;
-      }
-    });
+    final existingList = List<String>.from(prefs.getStringList(prefsKey) ?? const []);
+    final alreadyHighlighted = await _isHighlightAlreadyPresent(
+      uid: uid,
+      versiculoId: versiculoId,
+      webEntries: existingList,
+      identity: identity,
+    );
     if (!alreadyHighlighted) {
       await _enforceAnnotationLimit();
     }
@@ -1600,13 +2006,17 @@ class ProfileRepository {
       return;
     }
 
-    if (identity != null) {
-      await _firestore.addHighlight(
-        highlightModel.toExtendedMap(),
-        identity: identity,
-      );
-    } else {
-      await _firestore.addHighlight(hlMap);
+    try {
+      if (identity != null) {
+        await _firestore.enqueueAndSyncHighlightUpsert(
+          highlightModel.toExtendedMap(),
+          identity: identity,
+        );
+      } else {
+        await _firestore.enqueueAndSyncHighlightUpsert(hlMap);
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository addHighlight Firestore queue warning: $e');
     }
   }
 
@@ -1671,34 +2081,76 @@ class ProfileRepository {
       await removeHighlightWeb(identity, uid: uid);
     }
 
-    await _firestore.deleteHighlight(identity);
+    try {
+      await _firestore.enqueueAndSyncHighlightDelete(identity);
+    } catch (e) {
+      debugPrint('ProfileRepository removeHighlight Firestore queue warning: $e');
+    }
   }
 
   Future<List<UserHighlight>> getHighlightsForChapter(int libroId, int capitulo) async {
     if (!_isAuthenticated) return [];
 
+    final uid = _currentUid;
     final db = await _getDatabase();
     if (db != null) {
       try {
         final sqliteHighlights =
             await getHighlightsForChapterSqlite(libroId, capitulo);
         if (sqliteHighlights.isNotEmpty) {
-          return sqliteHighlights;
+          return _applyPendingHighlightQueueOverlay(
+            sqliteHighlights,
+            uid: uid,
+            libroId: libroId,
+            capitulo: capitulo,
+          );
         }
       } catch (e) {
         debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
       }
     }
 
-    // Soporte Web / fallback sin SQLite: consultar Firestore y SharedPreferences
+    // Si hay operaciones de subrayados pendientes en cola para este capítulo,
+    // devolver estado local + overlay de inmediato sin esperar a Firestore (R9).
+    if (await _hasPendingHighlightOpsForChapter(uid, libroId, capitulo)) {
+      final baseLocal = (uid != null && uid.isNotEmpty)
+          ? await getHighlightsForChapterWeb(
+              libroId,
+              capitulo,
+              uid: uid,
+              includeLegacyGlobalFallback: true,
+            )
+          : const <UserHighlight>[];
+      return _applyPendingHighlightQueueOverlay(
+        baseLocal,
+        uid: uid,
+        libroId: libroId,
+        capitulo: capitulo,
+      );
+    }
+
+    // Soporte Web / fallback sin SQLite: consultar Firestore, reconciliar overlay e hidratar caché Web
     try {
       final cloud = await _firestore.getHighlights(libroId: libroId, capitulo: capitulo);
-      if (cloud.isNotEmpty) return cloud;
+      if (cloud.isNotEmpty) {
+        final reconciled = await _applyPendingHighlightQueueOverlay(
+          cloud,
+          uid: uid,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+        await _hydrateHighlightsWebCacheForChapter(
+          reconciled,
+          uid: uid,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+        return reconciled;
+      }
     } catch (e) {
       debugPrint('ProfileRepository getHighlightsForChapter cloud warning: $e');
     }
 
-    final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
       final webHighlights = await getHighlightsForChapterWeb(
         libroId,
@@ -1706,7 +2158,14 @@ class ProfileRepository {
         uid: uid,
         includeLegacyGlobalFallback: true,
       );
-      if (webHighlights.isNotEmpty) return webHighlights;
+      if (webHighlights.isNotEmpty) {
+        return _applyPendingHighlightQueueOverlay(
+          webHighlights,
+          uid: uid,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -1720,7 +2179,12 @@ class ProfileRepository {
             (h.versiculoId >= legacyPrefix && h.versiculoId < legacyPrefix + 1000))
         .toList();
     filtered.sort((a, b) => a.fechaCreacion.compareTo(b.fechaCreacion));
-    return filtered;
+    return _applyPendingHighlightQueueOverlay(
+      filtered,
+      uid: uid,
+      libroId: libroId,
+      capitulo: capitulo,
+    );
   }
 
   Future<String> addNote(
