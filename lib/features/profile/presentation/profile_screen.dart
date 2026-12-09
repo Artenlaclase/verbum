@@ -4,10 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/providers/app_providers.dart';
 import '../../../core/providers/auth_providers.dart';
 import '../../../core/services/auth_service.dart';
-import '../../../core/services/firestore_sync_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/liturgical_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
+import '../../collaboration/models/collaboration_config.dart';
+import '../../collaboration/presentation/about_verbum_screen.dart';
+import '../../collaboration/presentation/collaboration_screen.dart';
 import 'my_notes_screen.dart';
 import '../../forum/presentation/forum_screen.dart';
 import '../models/user_profile.dart';
@@ -291,12 +293,10 @@ class ProfileScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 24),
 
-            // ALIANZA DE SOSTENIMIENTO: «CUSTODIO DE LA PALABRA» vs «CAMINO ABIERTO»
-            _buildCustodioAllianceCard(
+            // COLABORACIÓN COMUNITARIA Y ACERCA DE VERBUM (acceso discreto, no invasivo)
+            _buildCollaborationSection(
               context: context,
-              ref: ref,
               isCustodio: isCustodio,
-              profile: profileAsync.asData?.value,
               stats: statsAsync.asData?.value,
             ),
             const SizedBox(height: 24),
@@ -779,356 +779,132 @@ class ProfileScreen extends ConsumerWidget {
     }
   }
 
-  Widget _buildCustodioAllianceCard({
+  Widget _buildCollaborationSection({
     required BuildContext context,
-    required WidgetRef ref,
     required bool isCustodio,
-    required UserProfile? profile,
     required Map<String, dynamic>? stats,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final gold = isDark ? AppTheme.primaryGold : AppTheme.lightGold;
+    final sage = isDark ? AppTheme.sageAccent : AppTheme.lightSage;
+    final secondaryText = isDark ? AppTheme.mutedIvory : AppTheme.lightMutedInk;
     final savedCount = (stats?['pasajesGuardados'] as int?) ?? 0;
     final notesCount = (stats?['anotaciones'] as int?) ?? 0;
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isDark
-              ? [
-                  const Color(0xFF231F16),
-                  const Color(0xFF17191F),
-                ]
-              : [
-                  const Color(0xFFFFF8E5),
-                  const Color(0xFFFFFFFF),
-                ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: gold.withValues(alpha: isDark ? 0.24 : 0.3),
         ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: AppTheme.primaryGold.withValues(alpha: isCustodio ? 0.65 : 0.4),
-          width: 1.4,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.primaryGold.withValues(alpha: 0.10),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppTheme.primaryGold.withValues(alpha: 0.18),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.workspace_premium_rounded,
-                  color: AppTheme.primaryGold,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Row(
-                      children: [
-                        const Flexible(
-                          child: Text(
-                            'Custodio de la Palabra',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isCustodio
-                                ? LiturgicalColors.verde.withValues(alpha: 0.18)
-                                : AppTheme.primaryGold.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            isCustodio ? 'ACTIVO' : 'CAMINO ABIERTO',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.bold,
-                              color: isCustodio ? LiturgicalColors.verde : AppTheme.primaryGold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
                     Text(
                       isCustodio
-                          ? 'Gracias por sostener esta obra de difusión bíblica.'
-                          : 'Alianza espiritual para sostener Verbum y ampliar tu estudio.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: isDark ? Colors.white70 : Colors.black54,
+                          ? CollaborationConfig.custodioLabel
+                          : CollaborationConfig.caminoAbiertoLabel,
+                      style: AppTheme.uiStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? AppTheme.ivoryText : AppTheme.lightInk,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-
-          if (!isCustodio) ...[
-            // Indicadores de uso en «Camino Abierto» (Gratis)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isDark ? Colors.black26 : const Color(0xFFF6F1E3),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Tu capacidad actual en Camino Abierto (Gratis):',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('• Relicario de Pasajes Guardados', style: TextStyle(fontSize: 12)),
-                      Text(
-                        '$savedCount / ${VerbumPlanLimits.maxFreePassages} máx.',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.primaryGold,
-                        ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('• Notas y Subrayados de Estudio', style: TextStyle(fontSize: 12)),
-                      Text(
-                        '$notesCount / ${VerbumPlanLimits.maxFreeAnnotations} máx.',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.primaryGold,
-                        ),
+                      decoration: BoxDecoration(
+                        color: (isCustodio ? gold : sage).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            _buildAllianceFeatureRow(
-              Icons.all_inclusive_rounded,
-              'Relicario y Cuaderno sin límites (pasajes, notas y etiquetas infinitas)',
-            ),
-            const SizedBox(height: 6),
-            _buildAllianceFeatureRow(
-              Icons.palette_outlined,
-              'Desbloquea los Ajustes del Scriptorium (Temas Pergamino/Carbón y Copias JSON)',
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primaryGold,
-                  foregroundColor: Colors.black,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                label: const Text(
-                  'Unirme como Custodio de la Palabra',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                onPressed: () => _showCustodioModal(context, ref, profile, false),
-              ),
-            ),
-          ] else ...[
-            _buildAllianceFeatureRow(
-              Icons.check_circle_outline_rounded,
-              'Relicario ilimitado y Ajustes del Scriptorium desbloqueados abajo.',
-            ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () => _showCustodioModal(context, ref, profile, true),
-                child: const Text(
-                  'Gestionar mi Alianza de Custodio',
-                  style: TextStyle(fontSize: 12, color: AppTheme.primaryGold),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAllianceFeatureRow(IconData icon, String text) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 16, color: AppTheme.primaryGold),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(fontSize: 12.5, height: 1.35),
-          ),
-        ),
-      ],
-    );
-  }
-
-  void _showCustodioModal(
-    BuildContext context,
-    WidgetRef ref,
-    UserProfile? profile,
-    bool currentlyCustodio,
-  ) async {
-    final user = AuthService.instance.currentUser;
-
-    // Si el usuario tiene sesión iniciada, registrar de inmediato su correo en Firestore
-    if (user != null) {
-      await FirestoreSyncService.instance.registerCustodioInterest(
-        emailOverride: user.email,
-        nombreOverride: profile?.nombre ?? user.displayName,
-      );
-    }
-
-    if (!context.mounted) return;
-
-    final guestEmailController = TextEditingController(text: user?.email ?? '');
-
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Row(
-            children: [
-              Icon(Icons.workspace_premium_rounded, color: AppTheme.primaryGold),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Custodio de la Palabra',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppTheme.primaryGold.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppTheme.primaryGold.withValues(alpha: 0.4)),
-                ),
-                child: const Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.notifications_active_rounded, color: AppTheme.primaryGold, size: 20),
-                    SizedBox(width: 10),
-                    Expanded(
                       child: Text(
-                        'Esta función aún no está habilitada, pero te avisaremos en cuanto se pueda.',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, height: 1.35),
+                        isCustodio ? 'ACTIVO' : 'GRATUITO',
+                        style: AppTheme.uiStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: isCustodio ? gold : sage,
+                        ),
                       ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 14),
-              if (user != null && user.email != null) ...[
+                const SizedBox(height: 6),
                 Text(
-                  'Hemos registrado el correo de tu sesión (${user.email}) en nuestra lista prioritaria para contactarte apenas esté disponible.',
-                  style: const TextStyle(fontSize: 13, height: 1.4),
-                ),
-              ] else ...[
-                const Text(
-                  'Déjanos tu correo electrónico (o inicia sesión) para avisarte apenas esté disponible:',
-                  style: TextStyle(fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: guestEmailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Tu correo electrónico',
-                    hintText: 'ejemplo@correo.com',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  isCustodio
+                      ? 'Gracias por sostener Verbum. Tu Relicario no tiene cuotas de pasajes ni anotaciones.'
+                      : 'Relicario en Camino Abierto: $savedCount/${VerbumPlanLimits.maxFreePassages} pasajes · '
+                          '$notesCount/${VerbumPlanLimits.maxFreeAnnotations} anotaciones.',
+                  style: AppTheme.uiStyle(
+                    fontSize: 12.5,
+                    height: 1.4,
+                    color: secondaryText,
                   ),
                 ),
               ],
-            ],
-          ),
-          actions: [
-            if (user == null)
-              TextButton(
-                onPressed: () async {
-                  final email = guestEmailController.text.trim();
-                  if (email.isNotEmpty && email.contains('@')) {
-                    await FirestoreSyncService.instance.registerCustodioInterest(
-                      emailOverride: email,
-                      nombreOverride: profile?.nombre,
-                    );
-                  }
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('¡Gracias! Te avisaremos en cuanto esté habilitada.'),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Guardar mi correo'),
-              ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.primaryGold,
-                foregroundColor: Colors.black,
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text(
-                'Entendido',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
             ),
-          ],
-        );
-      },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.volunteer_activism_outlined, color: gold),
+            title: Text(
+              isCustodio
+                  ? CollaborationConfig.myCollaborationLabel
+                  : CollaborationConfig.collaborateLabel,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              isCustodio
+                  ? 'Estado de tu colaboración y condiciones'
+                  : 'Información sobria sobre Custodio de la Palabra',
+              style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const CollaborationScreen(),
+                ),
+              );
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.info_outline_rounded, color: sage),
+            title: const Text(
+              'Acerca de Verbum',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              CollaborationConfig.institutionalMotto,
+              style: AppTheme.uiStyle(fontSize: 12, color: secondaryText),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AboutVerbumScreen(),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 }

@@ -25,9 +25,17 @@ No está centrada exclusivamente en el catolicismo ni en ninguna denominación p
 
 ## Modelo de Sostenibilidad (Principios Inmutables)
 
-- **CAMINO ABIERTO:** Acceso gratuito permanente a las funciones espirituales esenciales.
-- **CUSTODIO DE LA PALABRA:** Colaboración económica voluntaria para sostener infraestructura y desarrollo y acceder a herramientas avanzadas de estudio. Nunca convierte el aporte económico en un privilegio espiritual.
-- **COMUNIDAD VERBUM:** Sostenimiento institucional abierto a iglesias cristianas, congregaciones, comunidades religiosas, colegios y organizaciones.
+- **CAMINO ABIERTO:** Acceso gratuito permanente a las funciones espirituales esenciales (Biblia completa, Guía bíblica diaria, búsqueda, lectura offline, comunidad y contenido compartido; cuotas actuales: 5 pasajes y 10 anotaciones).
+- **CUSTODIO DE LA PALABRA:** Colaboración económica opcional para sostener el desarrollo, mantenimiento y administración de Verbum (Relicario sin las cuotas de 5 pasajes y 10 anotaciones). Nunca convierte el aporte económico en un privilegio espiritual.
+- **COMUNIDAD VERBUM (Documentación futura — desactivada en Etapa 3A):** Sostenimiento institucional abierto a iglesias cristianas, congregaciones, comunidades religiosas, colegios y organizaciones. Permanece oculta y desactivada en la interfaz mientras no sea autorizada su activación.
+
+### Política de Colaboración No Invasiva
+
+1. **Sin lenguaje comercial ni presión:** Prohibida la publicidad, ventanas emergentes intrusivas, tácticas de conversión, urgencia artificial o solicitudes insistentes de aportes.
+2. **Lenguaje sobrio:** Usar expresiones como *«Colaborar con Verbum»*, *«Mi colaboración»* y *«Custodio de la Palabra»*, acompañadas del lema *«La Palabra permanece. La comunidad la sostiene»*.
+3. **Ubicación discreta:** Presentar la colaboración únicamente desde **Perfil** y **Acerca de Verbum**, sin interrumpir jamás la lectura ni la oración.
+4. **Conservación íntegra de datos:** Al finalizar un aporte, todos los datos personales existentes (pasajes, notas y subrayados) se conservan íntegramente; nunca se eliminan ni se bloquea su lectura, edición o exportación.
+5. **Integración de pagos solo por backend:** Toda pasarela futura (arquitectura preparada para Flow.cl) escribe permisos exclusivamente desde backend/Admin SDK en `users/{uid}/entitlements/current`.
 
 ---
 

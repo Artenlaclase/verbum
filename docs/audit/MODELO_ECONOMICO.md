@@ -1,60 +1,62 @@
-# MODELO ECONÓMICO Y SOSTENIBILIDAD — VERBUM 2.0
+# MODELO_ECONOMICO.md — Verbum 2.0 (Etapa 3A)
 
-> *"LA PALABRA PERMANECE. LA COMUNIDAD LA SOSTIENE."*
-
-## 1. Principios Rectores
-
-1. **La Palabra no se vende:** Ninguna función espiritual esencial (lectura bíblica íntegra, calendario litúrgico, lecturas del día, búsqueda, guía temática) estará jamás bloqueada por un muro de pago.
-2. **Sostenimiento transparente y voluntario:** Quienes deseen y puedan colaborar sostienen los servidores, el desarrollo continuo y el acceso libre para toda la comunidad.
-3. **Respeto y lenguaje devocional:** Sin anuncios invasivos, sin venta de datos personales, sin tácticas agresivas de conversión.
+> **Mensaje institucional:** *«La Palabra permanece. La comunidad la sostiene».*  
+> **Estado actual:** Etapa 3A implementada en modo no invasivo y sin cobros reales activos (`kFlowPaymentsEnabled = false`, `kComunidadVerbumEnabled = false`).
 
 ---
 
-## 2. Los Tres Pilares del Modelo
+## 1. Modalidades Activas y Visibles (Etapa 3A)
 
-### 2.1. CAMINO ABIERTO (Gratuito para siempre)
-- Lectura completa de la Sagrada Escritura (66 libros RVR09 y futuras versiones de dominio público).
-- Modo Corrido con marcador de lectura.
-- Calendario Litúrgico Católico y lecturas del día.
-- Búsqueda completa de citas y palabras clave.
-- Guía Bíblica Temática diaria.
-- Estudio personal básico con cuenta: hasta **5 pasajes guardados** y **10 anotaciones (notas/subrayados)** (valores parametrizables desde configuración).
-- Participación en el Foro Fraterno (con cuenta verificada).
+En la Etapa 3A existen **únicamente dos modalidades visibles y activas**:
 
-### 2.2. CUSTODIO DE LA PALABRA (Colaboración Voluntaria)
-Orientado a lectores que desean sostener el proyecto y acceder a herramientas avanzadas de estudio y preservación:
-- Pasajes guardados, notas y subrayados **ilimitados**.
-- Sincronización multidispositivo prioritaria y copias de seguridad automáticas.
-- Exportación e importación del **Relicario** (respaldo íntegro en JSON/PDF futuro).
-- **Ajustes del Scriptorium:** personalización avanzada de tipografías, temas y lectura.
+### 1.1 Camino Abierto (Acceso gratuito permanente)
+- **Costo:** $0 CLP, para siempre y sin publicidad.
+- **Siempre gratuito (incluso sin registro para lectura):**
+  - Biblia completa (66 libros RVR09), lectura por capítulo y modo corrido.
+  - Guía bíblica para tu día (120 pasajes RVR09, 5 temas, «Al azar» y tarjetas bíblicas para compartir).
+  - Búsqueda bíblica completa y lectura 100 % offline.
+  - Comunidad (Foro fraterno), Calendario litúrgico complementario y contenido compartido con enlaces directos.
+- **Cuotas actuales del Relicario personal (sin cambios):**
+  - Hasta **5 pasajes guardados**.
+  - Hasta **10 anotaciones** (notas y subrayados combinados).
 
-#### Aportes iniciales de referencia (configurables desde `VERBUM ADMIN` / `app_config/sostenimiento`)
-| Modalidad | Aporte sugerido (CLP) | Periodicidad | Nota |
-| :--- | :---: | :--- | :--- |
-| **Semilla** | \$1.990 CLP | Mensual o único | Sostiene costos base de hosting y lectura. |
-| **Lámpara** | \$3.990 CLP | Mensual o único | Sostiene almacenamiento y sincronización multidispositivo. |
-| **Custodio** | \$6.990 CLP | Mensual o único | Impulsa nuevas traducciones, leccionario y desarrollo móvil. |
-
-> *Nota:* Estos valores son exclusivamente de referencia inicial y se almacenarán en una colección de configuración administrativa (`config/sostenimiento`) para poder ajustarlos sin publicar nuevas versiones de la app. **No se activan cobros reales en esta etapa.**
-
-### 2.3. COMUNIDAD VERBUM (Sostenimiento Institucional)
-Diseñado para parroquias, colegios católicos/cristianos, comunidades religiosas, grupos de estudio bíblico y organizaciones colaboradoras:
-- **Licenciamiento por comunidad:** cupos gestionados para miembros (ej. 25, 100 o 500 miembros) con estado de Custodio activado mediante código de invitación o dominio institucional.
-- **Espacios comunitarios dedicados (fase posterior):** salas privadas de oración y estudio en el foro, calendario con celebraciones patronales propias y guías de lectura compartidas.
-- **Transparencia:** emisión de comprobante/factura institucional y reporte anual de impacto.
+### 1.2 Custodio de la Palabra (Colaboración económica opcional)
+- **Propósito:** Colaboración voluntaria para sostener el desarrollo, mantenimiento, infraestructura y administración de Verbum. **Jamás** otorga un privilegio espiritual.
+- **Capacidad de estudio:** Relicario personal sin las cuotas de 5 pasajes y 10 anotaciones.
+- **Aportes propuestos (pendientes de aprobación y activación definitiva; sin cobros activos):**
+  - **Mensual:** **$2.990 CLP / mes**.
+  - **Anual:** **$29.900 CLP / año**.
+- **Periodicidad, renovación y cancelación:**
+  - Modalidad mensual o anual elegida libremente por la persona colaboradora cuando Flow.cl esté habilitado.
+  - Cancelable en cualquier momento sin penalizaciones; mantiene la vigencia hasta el cierre del período en curso.
+- **Conservación íntegra de datos al finalizar un aporte:**
+  - Al finalizar o vencer un aporte, **nunca** se eliminan pasajes, notas ni subrayados existentes, ni se bloquea su lectura, edición o exportación.
 
 ---
 
-## 3. Modelo de Datos de Sostenimiento (Solo Diseño — Sin Producción)
+## 2. Modalidad Futura Oculta y Desactivada
 
-- `users/{uid}/entitlements/current` *(solo lectura para cliente; escritura exclusiva de backend)*:
-  - `tier`: `'camino_abierto' | 'custodio' | 'comunidad'`
-  - `status`: `'active' | 'grace_period' | 'expired' | 'revoked'`
-  - `source`: `'voluntary_monthly' | 'voluntary_one_time' | 'institutional' | 'manual_grant'`
-  - `organizationId`: `string | null`
-  - `validUntil`: `Timestamp | null`
-  - `updatedAt`: `Timestamp`
-- `organizations/{orgId}`:
-  - `name`, `type` (`parroquia | colegio | comunidad | grupo`), `seatsTotal`, `seatsUsed`, `status`, `adminUids`.
-- `config/sostenimiento`:
-  - `tiersCLP`: `[1990, 3990, 6990]`, `freeLimits`: `{ maxPassages: 5, maxAnnotations: 10 }`, `paymentsEnabled: false`.
+### Comunidad Verbum (Documentación futura — desactivada en Etapa 3A)
+- Permanece **oculta y desactivada** en la interfaz (`CollaborationConfig.kComunidadVerbumEnabled = false`).
+- Su documentación de diseño institucional (iglesias, congregaciones, colegios y organizaciones mediante `organizationId`) se conserva íntegra en `docs/audit/PROPUESTA_ETAPA_3_MODELO_ECONOMICO.md` para una etapa futura cuando se autorice.
+
+---
+
+## 3. Política de Colaboración No Invasiva
+
+1. **Sin lenguaje comercial ni tácticas de conversión:** No hay banners promocionales, ventanas emergentes, contadores de urgencia, descuentos artificiales ni solicitudes insistentes.
+2. **Lenguaje oficial:** «Colaborar con Verbum», «Mi colaboración» y «Custodio de la Palabra».
+3. **Acceso discreto:** Exclusivamente desde **Perfil** y **Acerca de Verbum**, sin interrumpir la lectura bíblica.
+4. **Respeto a los datos:** Cero publicidad, cero venta de datos, cero eliminación o secuestro de datos personales al terminar una colaboración.
+
+---
+
+## 4. Arquitectura de Permisos y Preparación para Flow.cl (Sin Cobros Activos)
+
+- **Autoridad exclusiva del backend (`fail-closed`):**
+  - Los permisos se leen exclusivamente desde `users/{uid}/entitlements/current` (`allow read: if isOwner(userId); allow write: if false;` en `firestore.rules`).
+  - El cliente jamás puede activar `Custodio de la Palabra` mediante preferencias locales ni backups JSON.
+- **Contrato Flow.cl preparado (`lib/features/collaboration/models/collaboration_config.dart`):**
+  - `FlowCheckoutIntent`: intención tipada para que una futura Cloud Function autenticada solicite la sesión a Flow.cl.
+  - `FlowWebhookEventContract`: contrato para que el webhook firmado de Flow.cl actualice atómicamente `users/{uid}/entitlements/current` y registre recibos inmutables en `users/{uid}/transactions/{txId}`.
+  - `InactiveFlowGateway`: implementación activa en Etapa 3A que bloquea cualquier intento de cobro real mientras `kFlowPaymentsEnabled == false`.
