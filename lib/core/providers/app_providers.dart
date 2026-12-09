@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../features/bible/data/bible_repository.dart';
 import '../../features/bible/data/search_history_repository.dart';
 import '../../features/bible/models/bible_book.dart';
@@ -172,11 +173,51 @@ class HomeTabIndexNotifier extends Notifier<int> {
 final homeTabIndexProvider =
     NotifierProvider<HomeTabIndexNotifier, int>(HomeTabIndexNotifier.new);
 
-// Notifier para ThemeMode (claro / oscuro / sistema)
+// Notifier para ThemeMode (claro / oscuro / sistema) con persistencia local offline
+const String kThemeModePreferenceKey = 'verbum_theme_mode_v1';
+
 class ThemeModeNotifier extends Notifier<ThemeMode> {
+  bool _userChanged = false;
+
   @override
-  ThemeMode build() => ThemeMode.dark;
-  void setThemeMode(ThemeMode mode) => state = mode;
+  ThemeMode build() {
+    _userChanged = false;
+    _restorePersistedMode();
+    return ThemeMode.dark;
+  }
+
+  Future<void> _restorePersistedMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(kThemeModePreferenceKey);
+      if (_userChanged || saved == null) return;
+      final restored = switch (saved) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        'system' => ThemeMode.system,
+        _ => null,
+      };
+      if (restored != null && ref.mounted && state != restored) {
+        state = restored;
+      }
+    } catch (_) {
+      // Mantiene el modo por defecto si SharedPreferences no está disponible.
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _userChanged = true;
+    state = mode;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = switch (mode) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      };
+      await prefs.setString(kThemeModePreferenceKey, encoded);
+    } catch (_) {}
+  }
 }
 
 final themeModeStateProvider =

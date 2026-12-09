@@ -16,6 +16,24 @@ class PassageDeepLink {
     this.edition = 'RVR09',
   });
 
+  /// Indica si [uri] contiene intención de abrir un pasaje directo (`libro` o `cap`).
+  static bool hasPassageIntent(Uri uri) {
+    if (uri.queryParameters.containsKey('libro') ||
+        uri.queryParameters.containsKey('cap')) {
+      return true;
+    }
+    if (uri.fragment.contains('?')) {
+      final queryPart = uri.fragment.substring(uri.fragment.indexOf('?') + 1);
+      try {
+        final params = Uri.splitQueryString(queryPart);
+        return params.containsKey('libro') || params.containsKey('cap');
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   /// Intenta extraer coordenadas bíblicas válidas desde [uri].
   /// Devuelve `null` si no existen parámetros válidos o están fuera de rango.
   static PassageDeepLink? tryParse(Uri uri) {

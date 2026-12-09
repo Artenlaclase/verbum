@@ -19,11 +19,13 @@ import 'continuous_reader_screen.dart';
 class ChapterReaderScreen extends ConsumerStatefulWidget {
   final BibleBook book;
   final int chapter;
+  final int? initialVerse;
 
   const ChapterReaderScreen({
     super.key,
     required this.book,
     required this.chapter,
+    this.initialVerse,
   });
 
   @override
@@ -32,6 +34,8 @@ class ChapterReaderScreen extends ConsumerStatefulWidget {
 
 class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   late int _currentChapter;
+  int? _focusedVerseNumber;
+  final Map<int, GlobalKey> _verseKeys = {};
   List<BibleVerse> _verses = [];
   bool _isLoading = true;
   double _fontSize = 18.0;
@@ -76,6 +80,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   void initState() {
     super.initState();
     _currentChapter = widget.chapter;
+    _focusedVerseNumber = widget.initialVerse;
     _loadChapter();
   }
 
@@ -104,13 +109,34 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     ref.invalidate(readingStatsProvider);
 
     if (mounted) {
+      final targetVerse = _focusedVerseNumber;
+      final hasTargetVerse =
+          targetVerse != null && verses.any((v) => v.numero == targetVerse);
       setState(() {
         _verses = verses;
         _highlights = hlMap;
         _rangeAnchor = null;
         _activeRange = null;
+        _focusedVerseNumber = hasTargetVerse ? targetVerse : null;
+        _verseKeys.clear();
+        for (final v in verses) {
+          _verseKeys[v.numero] = GlobalKey();
+        }
         _isLoading = false;
       });
+      if (hasTargetVerse) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final ctx = _verseKeys[targetVerse]?.currentContext;
+          if (ctx != null) {
+            Scrollable.ensureVisible(
+              ctx,
+              alignment: 0.22,
+              duration: const Duration(milliseconds: 280),
+            );
+          }
+        });
+      }
     }
   }
 
@@ -218,7 +244,9 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                   } catch (_) {}
                 }
 
+                final isFocusedVerse = _focusedVerseNumber == verse.numero;
                 return InkWell(
+                  key: _verseKeys[verse.numero],
                   onTap: () {
                     if (_activeRange != null) {
                       _extendRangeSelection(verse);
@@ -232,12 +260,17 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                     margin: const EdgeInsets.symmetric(vertical: 4),
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     decoration: BoxDecoration(
-                      color: highlightBg,
+                      color: highlightBg ??
+                          (isFocusedVerse
+                              ? AppTheme.primaryGold.withValues(
+                                  alpha: isDark ? 0.16 : 0.18,
+                                )
+                              : null),
                       borderRadius: BorderRadius.circular(8),
-                      border: isInRange
+                      border: isInRange || isFocusedVerse
                           ? Border.all(
-                              color: AppTheme.primaryGold.withValues(alpha: 0.7),
-                              width: 1.2,
+                              color: AppTheme.primaryGold.withValues(alpha: 0.75),
+                              width: 1.25,
                             )
                           : null,
                     ),

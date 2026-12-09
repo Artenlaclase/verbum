@@ -33,6 +33,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _handledInitialDeepLink = false;
+  String? _invalidDeepLinkNotice;
 
   @override
   void initState() {
@@ -47,13 +48,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _handledInitialDeepLink = true;
 
     final uri = widget.initialDeepLinkUri ?? Uri.base;
+    if (!PassageDeepLink.hasPassageIntent(uri)) return;
+
     final link = PassageDeepLink.tryParse(uri);
-    if (link == null) return;
+    if (link == null) {
+      _notifyInvalidDeepLink();
+      return;
+    }
 
     final bibleRepo = ref.read(bibleRepositoryProvider);
     final book = await bibleRepo.getBookById(link.bookId);
-    if (!mounted || book == null) return;
-    if (link.chapter > book.totalCapitulos) return;
+    if (!mounted) return;
+    if (book == null || link.chapter > book.totalCapitulos) {
+      _notifyInvalidDeepLink();
+      return;
+    }
+
+    final verses = await bibleRepo.getVerses(link.bookId, link.chapter);
+    if (!mounted) return;
+    final verseMissing = link.verse != null &&
+        !verses.any((v) => v.numero == link.verse);
+    if (verses.isEmpty || verseMissing) {
+      _notifyInvalidDeepLink();
+      return;
+    }
 
     Navigator.push(
       context,
@@ -61,9 +79,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         builder: (_) => ChapterReaderScreen(
           book: book,
           chapter: link.chapter,
+          initialVerse: link.verse,
         ),
       ),
     );
+  }
+
+  void _notifyInvalidDeepLink() {
+    if (!mounted) return;
+    setState(() {
+      _invalidDeepLinkNotice =
+          'La referencia bíblica solicitada no existe en esta edición.';
+    });
   }
   void _setTab(int index) {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -87,6 +114,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           builder: (_) => ChapterReaderScreen(
             book: book,
             chapter: passage.entry.capitulo,
+            initialVerse: passage.entry.versiculoInicio,
           ),
         ),
       );
@@ -352,6 +380,47 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ],
               ),
               const SizedBox(height: 20),
+
+              if (_invalidDeepLinkNotice != null) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: gold.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: gold.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline_rounded, size: 18, color: gold),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _invalidDeepLinkNotice!,
+                          style: AppTheme.uiStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? AppTheme.ivoryText : AppTheme.lightInk,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Cerrar aviso',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () =>
+                            setState(() => _invalidDeepLinkNotice = null),
+                        icon: Icon(Icons.close_rounded, size: 16, color: gold),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
 
               // 2. GUÍA BÍBLICA PARA TU DÍA (sección protagonista unificada)
               DailyWordCard(
