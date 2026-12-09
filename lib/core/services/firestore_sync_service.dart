@@ -597,6 +597,7 @@ class FirestoreSyncService {
   Future<List<SavedPassage>> getSavedPassages({
     String? etiqueta,
     String? editionCode,
+    bool rethrowOnError = false,
   }) async {
     if (!_hasUser) return [];
     final normEdition = editionCode?.trim().toUpperCase();
@@ -640,6 +641,7 @@ class FirestoreSyncService {
       return list;
     } catch (e) {
       debugPrint('FirestoreSyncService getSavedPassages: $e');
+      if (rethrowOnError) rethrow;
     }
     return [];
   }
@@ -1264,6 +1266,7 @@ class FirestoreSyncService {
     int? libroId,
     int? capitulo,
     String editionCode = VerseIdentity.defaultEditionCode,
+    bool rethrowOnError = false,
   }) async {
     if (!_hasUser) return [];
     final normEdition = editionCode.trim().toUpperCase();
@@ -1275,7 +1278,15 @@ class FirestoreSyncService {
       for (final data in docs) {
         final docUid = data['uid'] as String?;
         if (docUid != null && docUid != _uid) continue;
-        allHighlights.add(UserHighlight.fromMap(data));
+        try {
+          allHighlights.add(UserHighlight.fromMap(data));
+        } catch (e) {
+          final docId = (data['remote_id'] as String?) ?? '<sin_id>';
+          debugPrint(
+            'FirestoreSyncService getHighlights documento incompatible omitido '
+            '(uid=$_uid, docId=$docId): $e',
+          );
+        }
       }
 
       if (libroId != null && capitulo != null) {
@@ -1344,6 +1355,7 @@ class FirestoreSyncService {
       return filteredAll;
     } catch (e) {
       debugPrint('FirestoreSyncService getHighlights: $e');
+      if (rethrowOnError) rethrow;
       return [];
     }
   }
@@ -1665,11 +1677,19 @@ class FirestoreSyncService {
         final docUid = data['uid'] as String?;
         if (docUid != null && docUid != _uid) continue;
 
-        final note = UserNote.fromMap(data);
-        if (note.canonicalKey == target.canonicalKey) {
-          results.add(note);
-        } else if (note.canonicalKey == null) {
-          legacyCandidates.add(note);
+        try {
+          final note = UserNote.fromMap(data);
+          if (note.canonicalKey == target.canonicalKey) {
+            results.add(note);
+          } else if (note.canonicalKey == null) {
+            legacyCandidates.add(note);
+          }
+        } catch (e) {
+          final docId = (data['remote_id'] as String?) ?? '<sin_id>';
+          debugPrint(
+            'FirestoreSyncService getNotesByCanonicalKey documento incompatible omitido '
+            '(uid=$_uid, docId=$docId): $e',
+          );
         }
       }
 
@@ -1697,7 +1717,10 @@ class FirestoreSyncService {
     }
   }
 
-  Future<List<UserNote>> getNotes({String? editionCode}) async {
+  Future<List<UserNote>> getNotes({
+    String? editionCode,
+    bool rethrowOnError = false,
+  }) async {
     if (!_hasUser) return [];
     final normEdition = editionCode?.trim().toUpperCase();
 
@@ -1711,22 +1734,30 @@ class FirestoreSyncService {
         final docUid = data['uid'] as String?;
         if (docUid != null && docUid != _uid) continue;
 
-        var note = UserNote.fromMap(data);
-        if (note.canonicalKey == null && resolver != null) {
-          final resolution = note.resolveIdentity(
-            resolver,
-            assumedSchemaVersion: 1,
-            assumedEditionCode: normEdition ?? VerseIdentity.defaultEditionCode,
-          );
-          note = note.applyResolution(resolution);
-        }
+        try {
+          var note = UserNote.fromMap(data);
+          if (note.canonicalKey == null && resolver != null) {
+            final resolution = note.resolveIdentity(
+              resolver,
+              assumedSchemaVersion: 1,
+              assumedEditionCode: normEdition ?? VerseIdentity.defaultEditionCode,
+            );
+            note = note.applyResolution(resolution);
+          }
 
-        if (normEdition != null) {
-          if (note.editionCode == normEdition) {
+          if (normEdition != null) {
+            if (note.editionCode == normEdition) {
+              list.add(note);
+            }
+          } else {
             list.add(note);
           }
-        } else {
-          list.add(note);
+        } catch (e) {
+          final docId = (data['remote_id'] as String?) ?? '<sin_id>';
+          debugPrint(
+            'FirestoreSyncService getNotes documento incompatible omitido '
+            '(uid=$_uid, docId=$docId): $e',
+          );
         }
       }
 
@@ -1734,6 +1765,7 @@ class FirestoreSyncService {
       return list;
     } catch (e) {
       debugPrint('FirestoreSyncService getNotes: $e');
+      if (rethrowOnError) rethrow;
       return [];
     }
   }

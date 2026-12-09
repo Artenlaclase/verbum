@@ -64,6 +64,10 @@ class ProfileRepository {
   FirestoreSyncService get _firestore =>
       _firestoreOverride ?? FirestoreSyncService.instance;
 
+  final Set<String> _hydratedRemotePassagesUids = <String>{};
+  final Set<String> _hydratedRemoteNotesUids = <String>{};
+  final Set<String> _hydratedRemoteHighlightChapters = <String>{};
+
   static String highlightsPrefsKeyForUid(String uid) => 'verbum_highlights_$uid';
   static String notesPrefsKeyForUid(String uid) => 'verbum_notes_$uid';
   static String passagesPrefsKeyForUid(String uid) => 'verbum_saved_passages_$uid';
@@ -95,6 +99,9 @@ class ProfileRepository {
         // Consolidar tombstones históricos en la clave unificada sin eliminarlos
         await FirestoreSyncService.getDeletedPassageIdsForUid(uid);
         _firestore.cancelPendingSyncForUid(uid);
+        _hydratedRemotePassagesUids.remove(uid);
+        _hydratedRemoteNotesUids.remove(uid);
+        _hydratedRemoteHighlightChapters.removeWhere((k) => k.startsWith('$uid:'));
       }
       SyncQueueService.instance.resetTransientState();
 
@@ -361,13 +368,16 @@ class ProfileRepository {
 
   /// Hidrata la caché local Web (`passagesPrefsKeyForUid`) con el snapshot
   /// reconciliado para que lecturas y validaciones offline dispongan del estado completo.
-  /// Nunca sobrescribe una caché válida con una lista vacía ante errores de lectura (R10).
+  /// Con `allowEmpty: true` refleja una colección remota legítimamente vacía tras
+  /// eliminación multidispositivo del último pasaje; por defecto no sobrescribe con vacío (R10).
   Future<void> _hydratePassagesWebCache(
     List<SavedPassage> passages, {
     required String? uid,
+    bool allowEmpty = false,
   }) async {
     final cleanUid = uid?.trim();
-    if (cleanUid == null || cleanUid.isEmpty || passages.isEmpty) return;
+    if (cleanUid == null || cleanUid.isEmpty) return;
+    if (passages.isEmpty && !allowEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final encoded =
@@ -375,6 +385,37 @@ class ProfileRepository {
       await prefs.setStringList(passagesPrefsKeyForUid(cleanUid), encoded);
     } catch (e) {
       debugPrint('ProfileRepository _hydratePassagesWebCache warning: $e');
+    }
+  }
+
+  Future<void> _reconcilePassagesSqliteFromCloud(
+    List<SavedPassage> reconciled,
+  ) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    try {
+      final keepRemoteIds = reconciled
+          .map((p) => p.remoteId?.trim())
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final rows = await db.query(
+        'pasajes_guardados',
+        columns: ['id', 'remote_id'],
+        where: 'deleted_at IS NULL',
+      );
+      for (final row in rows) {
+        final rid = (row['remote_id'] as String?)?.trim();
+        if (rid != null && rid.isNotEmpty && !keepRemoteIds.contains(rid)) {
+          await db.delete(
+            'pasajes_guardados',
+            where: 'remote_id = ?',
+            whereArgs: [rid],
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository _reconcilePassagesSqliteFromCloud warning: $e');
     }
   }
 
@@ -517,12 +558,15 @@ class ProfileRepository {
       );
     }
 
-    // 1. Firestore (con reconciliación de cola pendiente e hidratación de caché Web)
+    // 1. Firestore (distinguiendo colección vacía legítima de fallo de lectura)
     try {
       final cloudPassages = await _firestore.getSavedPassages(
         etiqueta: etiqueta,
         editionCode: normEdition,
+        rethrowOnError: true,
       );
+      final isUnfiltered =
+          (etiqueta == null || etiqueta == 'Todos') && normEdition == null;
       if (cloudPassages.isNotEmpty) {
         final reconciled = await _applyPendingPassageQueueOverlay(
           cloudPassages,
@@ -530,9 +574,27 @@ class ProfileRepository {
           etiqueta: etiqueta,
           editionCode: normEdition,
         );
-        if ((etiqueta == null || etiqueta == 'Todos') && normEdition == null) {
-          await _hydratePassagesWebCache(reconciled, uid: uid);
+        if (isUnfiltered) {
+          if (uid != null && uid.isNotEmpty) {
+            _hydratedRemotePassagesUids.add(uid);
+          }
+          await _hydratePassagesWebCache(reconciled, uid: uid, allowEmpty: true);
+          await _reconcilePassagesSqliteFromCloud(reconciled);
         }
+        return reconciled;
+      }
+      if (isUnfiltered &&
+          uid != null &&
+          uid.isNotEmpty &&
+          _hydratedRemotePassagesUids.contains(uid)) {
+        final reconciled = await _applyPendingPassageQueueOverlay(
+          const <SavedPassage>[],
+          uid: uid,
+          etiqueta: etiqueta,
+          editionCode: normEdition,
+        );
+        await _hydratePassagesWebCache(reconciled, uid: uid, allowEmpty: true);
+        await _reconcilePassagesSqliteFromCloud(reconciled);
         return reconciled;
       }
     } catch (e) {
@@ -2157,27 +2219,49 @@ class ProfileRepository {
     }
   }
 
+  Future<void> _reconcileHighlightsSqliteForChapter(
+    List<UserHighlight> reconciled, {
+    required int libroId,
+    required int capitulo,
+  }) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    try {
+      final keepKeys = reconciled
+          .map((h) => h.canonicalKey?.trim())
+          .whereType<String>()
+          .where((k) => k.isNotEmpty)
+          .toSet();
+      final prefix = '${VerseIdentity.defaultEditionCode}:$libroId:$capitulo:';
+      final rows = await db.query(
+        'subrayados',
+        columns: ['id', 'canonical_key'],
+        where: 'perfil_id = ? AND canonical_key LIKE ?',
+        whereArgs: [1, '$prefix%'],
+      );
+      for (final row in rows) {
+        final ck = (row['canonical_key'] as String?)?.trim();
+        if (ck != null && ck.isNotEmpty && !keepKeys.contains(ck)) {
+          await db.delete(
+            'subrayados',
+            where: 'perfil_id = ? AND canonical_key = ?',
+            whereArgs: [1, ck],
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint(
+        'ProfileRepository _reconcileHighlightsSqliteForChapter warning: $e',
+      );
+    }
+  }
+
   Future<List<UserHighlight>> getHighlightsForChapter(int libroId, int capitulo) async {
     if (!_isAuthenticated) return [];
 
     final uid = _currentUid;
-    final db = await _getDatabase();
-    if (db != null) {
-      try {
-        final sqliteHighlights =
-            await getHighlightsForChapterSqlite(libroId, capitulo);
-        if (sqliteHighlights.isNotEmpty) {
-          return _applyPendingHighlightQueueOverlay(
-            sqliteHighlights,
-            uid: uid,
-            libroId: libroId,
-            capitulo: capitulo,
-          );
-        }
-      } catch (e) {
-        debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
-      }
-    }
+    final chapterToken =
+        (uid != null && uid.isNotEmpty) ? '$uid:$libroId:$capitulo' : null;
 
     // Si hay operaciones de subrayados pendientes en cola para este capítulo,
     // devolver estado local + overlay de inmediato sin esperar a Firestore (R9),
@@ -2193,6 +2277,23 @@ class ProfileRepository {
           return 0;
         }),
       );
+      final db = await _getDatabase();
+      if (db != null) {
+        try {
+          final sqliteHighlights =
+              await getHighlightsForChapterSqlite(libroId, capitulo);
+          if (sqliteHighlights.isNotEmpty) {
+            return _applyPendingHighlightQueueOverlay(
+              sqliteHighlights,
+              uid: uid,
+              libroId: libroId,
+              capitulo: capitulo,
+            );
+          }
+        } catch (e) {
+          debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
+        }
+      }
       final baseLocal = (uid != null && uid.isNotEmpty)
           ? await getHighlightsForChapterWeb(
               libroId,
@@ -2209,12 +2310,40 @@ class ProfileRepository {
       );
     }
 
-    // Soporte Web / fallback sin SQLite: consultar Firestore, reconciliar overlay e hidratar caché Web
+    // 1. Firestore (distinguiendo capítulo vacío legítimo de fallo de lectura)
     try {
-      final cloud = await _firestore.getHighlights(libroId: libroId, capitulo: capitulo);
+      final cloud = await _firestore.getHighlights(
+        libroId: libroId,
+        capitulo: capitulo,
+        rethrowOnError: true,
+      );
       if (cloud.isNotEmpty) {
         final reconciled = await _applyPendingHighlightQueueOverlay(
           cloud,
+          uid: uid,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+        if (chapterToken != null) {
+          _hydratedRemoteHighlightChapters.add(chapterToken);
+        }
+        await _hydrateHighlightsWebCacheForChapter(
+          reconciled,
+          uid: uid,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+        await _reconcileHighlightsSqliteForChapter(
+          reconciled,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
+        return reconciled;
+      }
+      if (chapterToken != null &&
+          _hydratedRemoteHighlightChapters.contains(chapterToken)) {
+        final reconciled = await _applyPendingHighlightQueueOverlay(
+          const <UserHighlight>[],
           uid: uid,
           libroId: libroId,
           capitulo: capitulo,
@@ -2225,10 +2354,34 @@ class ProfileRepository {
           libroId: libroId,
           capitulo: capitulo,
         );
+        await _reconcileHighlightsSqliteForChapter(
+          reconciled,
+          libroId: libroId,
+          capitulo: capitulo,
+        );
         return reconciled;
       }
     } catch (e) {
       debugPrint('ProfileRepository getHighlightsForChapter cloud warning: $e');
+    }
+
+    // 2. Fallback local SQLite (offline o sin remoto hidratado)
+    final db = await _getDatabase();
+    if (db != null) {
+      try {
+        final sqliteHighlights =
+            await getHighlightsForChapterSqlite(libroId, capitulo);
+        if (sqliteHighlights.isNotEmpty) {
+          return _applyPendingHighlightQueueOverlay(
+            sqliteHighlights,
+            uid: uid,
+            libroId: libroId,
+            capitulo: capitulo,
+          );
+        }
+      } catch (e) {
+        debugPrint('ProfileRepository getHighlightsForChapter SQLite warning: $e');
+      }
     }
 
     if (uid != null && uid.isNotEmpty) {
@@ -2566,10 +2719,75 @@ class ProfileRepository {
     }
   }
 
+  Future<void> _reconcileNotesSqliteFromCloud(
+    List<UserNote> reconciled,
+  ) async {
+    final db = await _getDatabase();
+    if (db == null) return;
+    try {
+      final keepRemoteIds = reconciled
+          .map((n) => n.remoteId?.trim())
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      // Solo reconciliar notas canónicas con remote_id; preservar históricos ambiguos (canonical_key IS NULL)
+      final rows = await db.query(
+        'notas',
+        columns: ['id', 'remote_id', 'canonical_key'],
+        where: 'perfil_id = ? AND canonical_key IS NOT NULL',
+        whereArgs: [1],
+      );
+      for (final row in rows) {
+        final rid = (row['remote_id'] as String?)?.trim();
+        if (rid != null && rid.isNotEmpty && !keepRemoteIds.contains(rid)) {
+          await db.delete(
+            'notas',
+            where: 'perfil_id = ? AND remote_id = ?',
+            whereArgs: [1, rid],
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository _reconcileNotesSqliteFromCloud warning: $e');
+    }
+  }
+
   Future<List<UserNote>> getAllNotes() async {
     if (!_isAuthenticated) return [];
 
     final uid = _currentUid;
+
+    // 1. Firestore (distinguiendo colección vacía legítima de fallo de lectura)
+    try {
+      final cloudNotes = await _firestore.getNotes(rethrowOnError: true);
+      if (cloudNotes.isNotEmpty) {
+        final reconciled = await _applyPendingNoteQueueOverlay(
+          cloudNotes,
+          uid: uid,
+        );
+        if (uid != null && uid.isNotEmpty) {
+          _hydratedRemoteNotesUids.add(uid);
+        }
+        await _hydrateNotesWebCache(reconciled, uid: uid);
+        await _reconcileNotesSqliteFromCloud(reconciled);
+        return reconciled;
+      }
+      if (uid != null &&
+          uid.isNotEmpty &&
+          _hydratedRemoteNotesUids.contains(uid)) {
+        final reconciled = await _applyPendingNoteQueueOverlay(
+          const <UserNote>[],
+          uid: uid,
+        );
+        await _hydrateNotesWebCache(reconciled, uid: uid);
+        await _reconcileNotesSqliteFromCloud(reconciled);
+        return reconciled;
+      }
+    } catch (e) {
+      debugPrint('ProfileRepository getAllNotes cloud warning: $e');
+    }
+
+    // 2. Fallback local SQLite (offline o sin remoto hidratado)
     final db = await _getDatabase();
     if (db != null) {
       try {
@@ -2580,21 +2798,6 @@ class ProfileRepository {
       } catch (e) {
         debugPrint('ProfileRepository getAllNotes SQLite warning: $e');
       }
-    }
-
-    // Soporte Web / fallback sin SQLite: consultar Firestore, reconciliar cola pendiente e hidratar caché local
-    try {
-      final cloudNotes = await _firestore.getNotes();
-      if (cloudNotes.isNotEmpty) {
-        final reconciled = await _applyPendingNoteQueueOverlay(
-          cloudNotes,
-          uid: uid,
-        );
-        await _hydrateNotesWebCache(reconciled, uid: uid);
-        return reconciled;
-      }
-    } catch (e) {
-      debugPrint('ProfileRepository getAllNotes cloud warning: $e');
     }
 
     if (uid != null && uid.isNotEmpty) {

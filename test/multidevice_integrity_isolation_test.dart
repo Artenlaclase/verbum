@@ -438,5 +438,172 @@ void main() {
         expect(await queue.loadQueue(uid: uidB), isEmpty);
       },
     );
+
+    test(
+      '2.8.4E cierre: Distingue colección remota vacía [] de fallo de lectura y reconcilia eliminación del último elemento en Web y SQLite preservando ambiguos',
+      () async {
+        const uid = 'uid_syn_empty_vs_error';
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        var simulateError = false;
+
+        final tempDir =
+            await Directory.systemTemp.createTemp('verbum_empty_vs_err_');
+        final dbPath = p.join(tempDir.path, 'reconcile.db');
+        final db = await DatabaseHelper.instance.openAtPath(dbPath);
+        addTearDown(() async {
+          await db.close();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final remotePassages = <String, Map<String, dynamic>>{
+          'psg_last': {
+            ..._passage('psg_last', vStart: 1, vEnd: 2).toExtendedMap(),
+            'uid': uid,
+            'remote_id': 'psg_last',
+            'deleted': false,
+          },
+        };
+        final remoteNotes = <String, Map<String, dynamic>>{
+          'note_last': {
+            'uid': uid,
+            'remote_id': 'note_last',
+            'perfil_id': 1,
+            'versiculo_id': sal23v1.legacyNumericId,
+            'canonical_key': sal23v1.canonicalKey,
+            'edition_code': 'RVR09',
+            'schema_version': 2,
+            'libro_id': 19,
+            'capitulo': 23,
+            'versiculo': 1,
+            'contenido': 'Última nota',
+            'fecha_creacion': nowIso,
+            'fecha_modificacion': nowIso,
+          },
+        };
+        final remoteHighlights = <String, Map<String, dynamic>>{
+          sal23v1.remoteDocId('hl'): {
+            'uid': uid,
+            'remote_id': sal23v1.remoteDocId('hl'),
+            'perfil_id': 1,
+            'versiculo_id': sal23v1.legacyNumericId,
+            'canonical_key': sal23v1.canonicalKey,
+            'edition_code': 'RVR09',
+            'schema_version': 2,
+            'libro_id': 19,
+            'capitulo': 23,
+            'versiculo': 1,
+            'color': '#FFF59D',
+            'fecha_creacion': nowIso,
+            'updated_at': nowIso,
+          },
+        };
+
+        final syncB = FirestoreSyncService.forTesting(
+          uidProvider: () => uid,
+          collectionReader: (_, col) async {
+            if (simulateError) {
+              throw const SocketException('Simulated offline read failure');
+            }
+            if (col == 'passages') {
+              return remotePassages.values
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList();
+            }
+            if (col == 'notes') {
+              return remoteNotes.values
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList();
+            }
+            if (col == 'highlights') {
+              return remoteHighlights.values
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList();
+            }
+            return const [];
+          },
+          docWriter: (_, _, _, _) async {},
+          queue: queue,
+        );
+        addTearDown(syncB.cancelCooldownTimers);
+
+        final repoB = ProfileRepository(
+          databaseOverride: db,
+          isAuthenticatedOverride: true,
+          uidOverride: uid,
+          firestoreSyncService: syncB,
+          entitlementProvider: () async => UserEntitlement.caminoAbierto(),
+          entitlementTimeout: const Duration(milliseconds: 50),
+        );
+
+        // Sembrar también en SQLite (incluyendo una nota histórica ambigua canonical_key NULL)
+        await db.insert('notas', {
+          'remote_id': 'note_last',
+          'perfil_id': 1,
+          'versiculo_id': sal23v1.legacyNumericId,
+          'canonical_key': sal23v1.canonicalKey,
+          'edition_code': 'RVR09',
+          'schema_version': 2,
+          'contenido': 'Última nota',
+          'fecha_creacion': nowIso,
+          'fecha_modificacion': nowIso,
+        });
+        await db.insert('notas', {
+          'remote_id': 'note_ambig_hist',
+          'perfil_id': 1,
+          'versiculo_id': 2001001,
+          'canonical_key': null,
+          'edition_code': null,
+          'schema_version': 1,
+          'contenido': 'Histórica ambigua preservada',
+          'fecha_creacion': nowIso,
+          'fecha_modificacion': nowIso,
+        });
+        await db.insert('subrayados', {
+          'remote_id': sal23v1.remoteDocId('hl'),
+          'perfil_id': 1,
+          'versiculo_id': sal23v1.legacyNumericId,
+          'canonical_key': sal23v1.canonicalKey,
+          'edition_code': 'RVR09',
+          'schema_version': 2,
+          'color': '#FFF59D',
+          'fecha_creacion': nowIso,
+        });
+
+        // 1. Hidratar online en Dispositivo B
+        expect((await repoB.getSavedPassages()).length, equals(1));
+        expect((await repoB.getAllNotes()).length, equals(1));
+        expect((await repoB.getHighlightsForChapter(19, 23)).length, equals(1));
+
+        // 2. Fallo de lectura (offline) -> conserva caché intacta sin borrar nada
+        simulateError = true;
+        expect((await repoB.getSavedPassages()).length, equals(1));
+        expect((await repoB.getAllNotes()).length, greaterThanOrEqualTo(1));
+        expect((await repoB.getHighlightsForChapter(19, 23)).length, equals(1));
+
+        // 3. Dispositivo A elimina el ÚLTIMO pasaje, ÚLTIMA nota y ÚLTIMO subrayado
+        simulateError = false;
+        remotePassages['psg_last'] = {
+          'uid': uid,
+          'remote_id': 'psg_last',
+          'deleted': true,
+          'deleted_at': DateTime.now().toUtc().toIso8601String(),
+        };
+        remoteNotes.clear();
+        remoteHighlights.clear();
+
+        // 4. Dispositivo B recibe colección vacía legítima -> 0 resurrección en Web y SQLite
+        expect(await repoB.getSavedPassages(), isEmpty);
+        expect(await repoB.getAllNotes(), isEmpty);
+        expect(await repoB.getHighlightsForChapter(19, 23), isEmpty);
+
+        // Verificar que SQLite eliminó las filas canónicas borradas pero preservó la histórica ambigua
+        final remainingSqliteNotes = await db.query('notas');
+        expect(remainingSqliteNotes.length, equals(1));
+        expect(remainingSqliteNotes.first['remote_id'], equals('note_ambig_hist'));
+        expect(await db.query('subrayados'), isEmpty);
+      },
+    );
   });
 }
