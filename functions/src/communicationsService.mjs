@@ -2,6 +2,28 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const CURRENT_LEGAL_VERSION = '2026.1';
 const DEFAULT_UNSUB_SECRET = 'verbum_sandbox_unsub_secret_dev_only';
+const DEFAULT_UNSUB_TTL_SECONDS = 365 * 24 * 60 * 60; // 365 días
+
+/**
+ * Resuelve el secreto HMAC de baja bajo política fail-closed en producción.
+ */
+export function resolveUnsubscribeSecret(env = process.env, explicitSecret = null) {
+  const candidate = (explicitSecret ?? env.UNSUB_TOKEN_SECRET ?? '').trim();
+  const isProd =
+    (env.NODE_ENV === 'production' || Boolean(env.K_SERVICE)) &&
+    !env.FIRESTORE_EMULATOR_HOST &&
+    !env.FUNCTIONS_EMULATOR;
+
+  if (isProd) {
+    if (!candidate || candidate === DEFAULT_UNSUB_SECRET || candidate.length < 16) {
+      throw new Error(
+        'UNSUB_TOKEN_SECRET obligatorio (>= 16 caracteres) en producción; no se permite secreto de desarrollo.',
+      );
+    }
+    return candidate;
+  }
+  return candidate || DEFAULT_UNSUB_SECRET;
+}
 
 /**
  * Proveedor de correo SIMULADO exclusivo para entorno de pruebas (Etapa 6.2).
@@ -31,35 +53,62 @@ export class SimulatedEmailProvider {
 }
 
 /**
- * Genera un token firmado HMAC-SHA256 para baja en un clic sin iniciar sesión.
+ * Genera un token firmado HMAC-SHA256 con propósito y expiración para baja sin login.
  */
-export function signUnsubscribeToken(uid, secret = DEFAULT_UNSUB_SECRET) {
+export function signUnsubscribeToken(
+  uid,
+  secret = DEFAULT_UNSUB_SECRET,
+  { nowMs = Date.now(), ttlSeconds = DEFAULT_UNSUB_TTL_SECONDS } = {},
+) {
   if (!uid || typeof uid !== 'string') {
     throw new Error('uid requerido para generar token de baja');
   }
-  const encodedUid = Buffer.from(uid, 'utf8').toString('base64url');
-  const sig = createHmac('sha256', secret).update(encodedUid).digest('hex');
-  return `${encodedUid}.${sig}`;
+  const payload = JSON.stringify({
+    uid,
+    purpose: 'newsletter_unsub',
+    exp: Math.floor(nowMs / 1000) + ttlSeconds,
+  });
+  const encodedPayload = Buffer.from(payload, 'utf8').toString('base64url');
+  const sig = createHmac('sha256', secret).update(encodedPayload).digest('hex');
+  return `${encodedPayload}.${sig}`;
 }
 
 /**
- * Verifica un token firmado de baja usando comparación en tiempo constante.
- * Devuelve el `uid` si es válido o `null` si fue alterado.
+ * Verifica un token firmado de baja usando comparación en tiempo constante,
+ * validando propósito y expiración. Devuelve `uid` si es válido o `null` si fue alterado/expirado.
  */
-export function verifyUnsubscribeToken(token, secret = DEFAULT_UNSUB_SECRET) {
+export function verifyUnsubscribeToken(
+  token,
+  secret = DEFAULT_UNSUB_SECRET,
+  { nowMs = Date.now() } = {},
+) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
-  const [encodedUid, receivedSig] = parts;
-  if (!encodedUid || !receivedSig) return null;
+  const [encodedPayload, receivedSig] = parts;
+  if (!encodedPayload || !receivedSig) return null;
 
-  const expectedSig = createHmac('sha256', secret).update(encodedUid).digest('hex');
+  const expectedSig = createHmac('sha256', secret).update(encodedPayload).digest('hex');
   const a = Buffer.from(expectedSig, 'utf8');
   const b = Buffer.from(receivedSig.trim().toLowerCase(), 'utf8');
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
 
   try {
-    return Buffer.from(encodedUid, 'base64url').toString('utf8');
+    const raw = Buffer.from(encodedPayload, 'base64url').toString('utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      !parsed.uid ||
+      parsed.purpose !== 'newsletter_unsub' ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (Math.floor(nowMs / 1000) > parsed.exp) {
+      return null;
+    }
+    return parsed.uid;
   } catch (_) {
     return null;
   }
@@ -104,6 +153,7 @@ export class CommunicationsBackendService {
   async recordUserConsent({
     uid,
     email,
+    emailVerified = true,
     acceptedTerms,
     readPrivacy,
     newsletterOptIn = false,
@@ -115,6 +165,9 @@ export class CommunicationsBackendService {
     }
     if (readPrivacy !== true) {
       throw new Error('Debes confirmar la lectura de la Política de privacidad.');
+    }
+    if (newsletterOptIn === true && emailVerified !== true) {
+      throw new Error('Debes verificar tu correo electrónico antes de suscribirte al boletín.');
     }
 
     const now = this.nowProvider().toISOString();
@@ -135,6 +188,7 @@ export class CommunicationsBackendService {
     const subscriberDoc = {
       uid,
       email: (email ?? '').trim().toLowerCase(),
+      emailVerified: emailVerified === true,
       subscribed: newsletterOptIn === true,
       updatedAt: now,
       ...(newsletterOptIn === true ? { subscribedAt: now } : {}),
@@ -202,7 +256,9 @@ export class CommunicationsBackendService {
    * 3. Desuscripción inmediata mediante enlace firmado SIN iniciar sesión.
    */
   async unsubscribeBySignedToken({ token }) {
-    const uid = verifyUnsubscribeToken(token, this.unsubSecret);
+    const uid = verifyUnsubscribeToken(token, this.unsubSecret, {
+      nowMs: this.nowProvider().getTime(),
+    });
     if (!uid) {
       const err = new Error('Enlace de desuscripción inválido o expirado.');
       err.statusCode = 400;
@@ -293,11 +349,13 @@ export class CommunicationsBackendService {
         continue;
       }
       const sub = subSnap.data();
-      if (sub.subscribed !== true || !sub.email) {
+      if (sub.subscribed !== true || !sub.email || sub.emailVerified === false) {
         skippedUnsubscribed++;
         continue;
       }
-      const token = signUnsubscribeToken(uid, this.unsubSecret);
+      const token = signUnsubscribeToken(uid, this.unsubSecret, {
+        nowMs: this.nowProvider().getTime(),
+      });
       const unsubscribeUrl = `https://verbum-v1.vercel.app/?unsub=${encodeURIComponent(token)}`;
       await this.emailProvider.sendEmail({
         to: sub.email,
@@ -390,5 +448,84 @@ export class CommunicationsBackendService {
       });
     });
     return { uid, status: 'requested', requestedAt: now };
+  }
+
+  /**
+   * 8. Ejecuta y audita el cierre efectivo de una solicitud de eliminación de cuenta
+   *    (solo administrador autorizado, cumplimiento Ley 19.628 / 21.719).
+   */
+  async completeAccountDeletion({ actor, uid, authorizationRef = '' }) {
+    this._assertAdmin(actor);
+    if (!uid) throw new Error('uid objetivo requerido');
+    if (!authorizationRef || authorizationRef.trim().length < 4) {
+      throw new Error('authorizationRef verificable requerida para completar eliminación');
+    }
+
+    const reqRef = this.db.doc(`account_deletion_requests/${uid}`);
+    const reqSnap = await reqRef.get();
+    if (!reqSnap.exists) {
+      throw new Error(`No existe solicitud de eliminación para uid ${uid}`);
+    }
+
+    const now = this.nowProvider().toISOString();
+    const auditId = `deldone_${this.nowProvider().getTime()}_${randomUUID().slice(0, 8)}`;
+
+    await this.db.runTransaction(async (tx) => {
+      tx.set(
+        reqRef,
+        {
+          uid,
+          email: '[ELIMINADO]',
+          status: 'completed',
+          completedAt: now,
+          completedBy: actor.uid,
+          authorizationRef: authorizationRef.trim(),
+        },
+        { merge: true },
+      );
+      tx.set(
+        this.db.doc(`newsletter_subscribers/${uid}`),
+        {
+          uid,
+          email: '',
+          subscribed: false,
+          purgedAt: now,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      tx.set(
+        this.db.doc(`users/${uid}/communication_preferences/current`),
+        {
+          uid,
+          newsletterOptIn: false,
+          essentialNotifications: false,
+          purgedAt: now,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      tx.set(this.db.doc(`consent_audit_logs/${auditId}`), {
+        id: auditId,
+        uid,
+        action: 'account_deletion_completed',
+        actorUid: actor.uid,
+        authorizationRef: authorizationRef.trim(),
+        serverTimestamp: now,
+      });
+      tx.set(this.db.doc(`admin_audit_logs/${auditId}`), {
+        id: auditId,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        action: 'complete_account_deletion',
+        targetType: 'account_deletion_request',
+        targetId: uid,
+        reason: 'Cumplimiento Ley 19.628 / 21.719',
+        authorizationRef: authorizationRef.trim(),
+        createdAt: now,
+      });
+    });
+
+    return { uid, status: 'completed', completedAt: now, auditId };
   }
 }

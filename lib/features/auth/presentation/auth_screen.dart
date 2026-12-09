@@ -67,6 +67,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   Future<void> _handleGoogleSignIn() async {
+    if (!_isLogin && (!_acceptedTerms || !_readPrivacy)) {
+      setState(() {
+        _errorMessage =
+            'Debes aceptar los Términos y condiciones y confirmar la lectura '
+            'de la Política de privacidad para crear tu cuenta.';
+      });
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _isLoading = true;
@@ -76,6 +84,21 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     try {
       final result = await AuthService.instance.signInWithGoogle();
       if (result != null && mounted) {
+        if (!_isLogin) {
+          final uid = AuthService.instance.uid;
+          if (uid != null && uid.isNotEmpty) {
+            await ConsentPreferencesStore.save(
+              uid: uid,
+              state: UserConsentState(
+                acceptedTerms: _acceptedTerms,
+                readPrivacy: _readPrivacy,
+                newsletterOptIn: _newsletterOptIn,
+                documentsVersion: LegalDocumentVersions.currentVersion,
+                updatedAt: DateTime.now().toUtc(),
+              ),
+            );
+          }
+        }
         // Migrar datos locales en segundo plano sin bloquear la navegación
         unawaited(FirestoreSyncService.instance.migrateLocalToFirestore());
         _closeAuthScreen(true);
@@ -166,12 +189,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           await ConsentPreferencesStore.save(
             uid: uid,
             state: UserConsentState(
-              termsAccepted: _acceptedTerms,
-              privacyRead: _readPrivacy,
-              termsVersion: LegalDocumentVersions.currentVersion,
-              privacyVersion: LegalDocumentVersions.currentVersion,
+              acceptedTerms: _acceptedTerms,
+              readPrivacy: _readPrivacy,
               newsletterOptIn: _newsletterOptIn,
-              newsletterVersion: LegalDocumentVersions.currentVersion,
+              documentsVersion: LegalDocumentVersions.currentVersion,
               updatedAt: DateTime.now().toUtc(),
             ),
           );
@@ -322,50 +343,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                               children: [
                                 // Botón Google
                                 _buildGoogleButton(isDark),
-                                // Casillas de consentimiento en registro (todas desmarcadas por defecto)
-                                if (!_isLogin) ...[
-                                  const SizedBox(height: 16),
-                                  _buildConsentCheckbox(
-                                    key: const ValueKey('auth_terms_checkbox'),
-                                    value: _acceptedTerms,
-                                    onChanged: (v) => setState(() {
-                                      _acceptedTerms = v ?? false;
-                                      _errorMessage = null;
-                                    }),
-                                    prefix: 'Acepto los ',
-                                    linkText: 'Términos y condiciones',
-                                    suffix: ' (obligatorio)',
-                                    docType: LegalDocumentType.terms,
-                                    subtleColor: subtleColor,
-                                  ),
-                                  _buildConsentCheckbox(
-                                    key: const ValueKey('auth_privacy_checkbox'),
-                                    value: _readPrivacy,
-                                    onChanged: (v) => setState(() {
-                                      _readPrivacy = v ?? false;
-                                      _errorMessage = null;
-                                    }),
-                                    prefix: 'He leído la ',
-                                    linkText: 'Política de privacidad',
-                                    suffix: ' (obligatorio)',
-                                    docType: LegalDocumentType.privacy,
-                                    subtleColor: subtleColor,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  _buildConsentCheckbox(
-                                    key: const ValueKey('auth_newsletter_checkbox'),
-                                    value: _newsletterOptIn,
-                                    onChanged: (v) => setState(() {
-                                      _newsletterOptIn = v ?? false;
-                                    }),
-                                    prefix: 'Deseo recibir el Boletín de la comunidad ',
-                                    linkText: '(Política de comunicaciones)',
-                                    suffix: ' — opcional, sin uso de notas ni subrayados.',
-                                    docType: LegalDocumentType.communications,
-                                    subtleColor: subtleColor,
-                                  ),
-                                ],
-
                                 const SizedBox(height: 20),
 
                                 // Separador
@@ -560,8 +537,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         const SizedBox(height: 20),
 
                         // Alternar login/registro
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
                               _isLogin ? '¿No tienes cuenta?' : '¿Ya tienes cuenta?',
@@ -768,7 +746,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => LegalDocumentScreen(type: docType),
+                        builder: (_) => LegalDocumentScreen(documentType: docType),
                       ),
                     );
                   },

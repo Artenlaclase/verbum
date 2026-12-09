@@ -16,6 +16,7 @@ import { CollaborationBackendService } from './src/collaborationService.mjs';
 import {
   CommunicationsBackendService,
   SimulatedEmailProvider,
+  resolveUnsubscribeSecret,
 } from './src/communicationsService.mjs';
 import { createFlowProvider, verifyFlowSignature } from './src/flowClient.mjs';
 
@@ -28,6 +29,7 @@ const adminService = new AdminBackendService({ db });
 const communicationsService = new CommunicationsBackendService({
   db,
   emailProvider: new SimulatedEmailProvider(),
+  unsubSecret: resolveUnsubscribeSecret(process.env),
 });
 
 async function requireAuthenticatedUser(req) {
@@ -42,6 +44,7 @@ async function requireAuthenticatedUser(req) {
   return {
     uid: decoded.uid,
     email: decoded.email ?? '',
+    emailVerified: decoded.email_verified === true,
     role: typeof decoded.role === 'string' ? decoded.role : 'user',
   };
 }
@@ -171,6 +174,7 @@ export const recordLegalConsent = onRequest({ cors: true }, async (req, res) => 
     const result = await communicationsService.recordUserConsent({
       uid: user.uid,
       email: user.email,
+      emailVerified: user.emailVerified,
       acceptedTerms,
       readPrivacy,
       newsletterOptIn,

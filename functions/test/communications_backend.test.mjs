@@ -5,6 +5,7 @@ import {
   CURRENT_LEGAL_VERSION,
   CommunicationsBackendService,
   SimulatedEmailProvider,
+  resolveUnsubscribeSecret,
   signUnsubscribeToken,
   verifyUnsubscribeToken,
 } from '../src/communicationsService.mjs';
@@ -246,4 +247,74 @@ test('5. Solicitud de eliminación de cuenta registra ticket pendiente y revoca 
 
   const subSnap = await db.doc('newsletter_subscribers/u_del_1').get();
   assert.equal(subSnap.data().subscribed, false);
+});
+
+test('6. Seguridad de tokens (fail-closed en producción y expiración), correo verificado obligatorio para boletín y eliminación completa auditable', async () => {
+  // 6a. Fail-closed si se intenta usar secreto de desarrollo en producción
+  assert.throws(
+    () => resolveUnsubscribeSecret({ NODE_ENV: 'production' }),
+    /UNSUB_TOKEN_SECRET obligatorio/,
+  );
+  assert.equal(
+    resolveUnsubscribeSecret({
+      NODE_ENV: 'production',
+      UNSUB_TOKEN_SECRET: 'prod_secret_super_strong_32chars',
+    }),
+    'prod_secret_super_strong_32chars',
+  );
+
+  // 6b. Token HMAC expirado es rechazado
+  const t0 = Date.parse('2026-12-09T10:00:00.000Z');
+  const shortToken = signUnsubscribeToken('u_exp', 'sec_exp', {
+    nowMs: t0,
+    ttlSeconds: 60,
+  });
+  assert.equal(verifyUnsubscribeToken(shortToken, 'sec_exp', { nowMs: t0 + 30_000 }), 'u_exp');
+  assert.equal(verifyUnsubscribeToken(shortToken, 'sec_exp', { nowMs: t0 + 120_000 }), null);
+
+  // 6c. Correo no verificado no puede suscribirse al boletín
+  const db = new InMemoryFirestore();
+  const service = new CommunicationsBackendService({ db });
+  await assert.rejects(
+    () =>
+      service.recordUserConsent({
+        uid: 'u_unverified',
+        email: 'sinconfirmar@demo.verbum',
+        emailVerified: false,
+        acceptedTerms: true,
+        readPrivacy: true,
+        newsletterOptIn: true,
+      }),
+    /verificar tu correo electrónico/,
+  );
+
+  // 6d. Procedimiento completo de eliminación de cuenta (requiere admin + authorizationRef)
+  await service.recordUserConsent({
+    uid: 'u_purge',
+    email: 'purge@demo.verbum',
+    emailVerified: true,
+    acceptedTerms: true,
+    readPrivacy: true,
+    newsletterOptIn: true,
+  });
+  await service.requestAccountDeletion({
+    uid: 'u_purge',
+    email: 'purge@demo.verbum',
+    reason: 'Ejercicio Ley 21.719',
+  });
+
+  const done = await service.completeAccountDeletion({
+    actor: { uid: 'admin_1', role: 'admin' },
+    uid: 'u_purge',
+    authorizationRef: 'TICKET-ARCO-2026-01',
+  });
+  assert.equal(done.status, 'completed');
+
+  const reqSnap = await db.doc('account_deletion_requests/u_purge').get();
+  assert.equal(reqSnap.data().status, 'completed');
+  assert.equal(reqSnap.data().email, '[ELIMINADO]');
+
+  const subSnap = await db.doc('newsletter_subscribers/u_purge').get();
+  assert.equal(subSnap.data().subscribed, false);
+  assert.equal(subSnap.data().email, '');
 });
