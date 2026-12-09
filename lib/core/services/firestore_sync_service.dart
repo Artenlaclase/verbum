@@ -81,6 +81,7 @@ class FirestoreSyncService {
   final Duration? _timeoutOverride;
   final Set<String> _inFlightFlushUids = <String>{};
   final Set<String> _resyncRequestedUids = <String>{};
+  final Map<String, Duration> _afterFlightCooldownByUid = <String, Duration>{};
   final Map<String, DateTime> _lastFlushAttemptByUid = <String, DateTime>{};
   final Map<String, Timer> _cooldownFlushTimers = <String, Timer>{};
   final Map<String, DateTime> _lastDeadLetterRecoveryByUid = <String, DateTime>{};
@@ -259,6 +260,9 @@ class FirestoreSyncService {
     if (_inFlightFlushUids.contains(activeUid)) {
       if (!respectCooldown) {
         _resyncRequestedUids.add(activeUid);
+        _afterFlightCooldownByUid.remove(activeUid);
+      } else {
+        _afterFlightCooldownByUid[activeUid] = cooldown;
       }
       return 0;
     }
@@ -375,12 +379,28 @@ class FirestoreSyncService {
     } finally {
       _inFlightFlushUids.remove(activeUid);
       if (_resyncRequestedUids.remove(activeUid) && _uid == activeUid) {
+        _afterFlightCooldownByUid.remove(activeUid);
         unawaited(
           flushPendingOperations(respectCooldown: false).catchError((Object e) {
             debugPrint('FirestoreSyncService deferred resync warning: $e');
             return 0;
           }),
         );
+      } else {
+        final deferredCooldown = _afterFlightCooldownByUid.remove(activeUid);
+        if (deferredCooldown != null && _uid == activeUid) {
+          unawaited(
+            flushPendingOperations(
+              respectCooldown: true,
+              cooldown: deferredCooldown,
+            ).catchError((Object e) {
+              debugPrint(
+                'FirestoreSyncService after-flight cooldown flush warning: $e',
+              );
+              return 0;
+            }),
+          );
+        }
       }
     }
   }
@@ -400,6 +420,9 @@ class FirestoreSyncService {
     if (_inFlightFlushUids.contains(activeUid)) {
       if (!respectCooldown) {
         _resyncRequestedUids.add(activeUid);
+        _afterFlightCooldownByUid.remove(activeUid);
+      } else {
+        _afterFlightCooldownByUid[activeUid] = cooldown;
       }
       return 0;
     }

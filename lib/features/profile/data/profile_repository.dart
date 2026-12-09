@@ -498,8 +498,17 @@ class ProfileRepository {
     final uid = _currentUid;
 
     // Si hay operaciones de pasajes pendientes en cola, devolver estado local + overlay
-    // de inmediato para garantizar UI reactiva sin bloquearse esperando a Firestore (R9).
+    // de inmediato para garantizar UI reactiva sin bloquearse esperando a Firestore (R9),
+    // disparando en paralelo un intento no bloqueante de vaciado de cola.
     if (await _hasPendingPassageOps(uid)) {
+      unawaited(
+        _firestore
+            .flushPendingOperations(respectCooldown: true)
+            .catchError((Object e) {
+          debugPrint('ProfileRepository getSavedPassages background flush: $e');
+          return 0;
+        }),
+      );
       return _getLocalSavedPassages(
         etiqueta: etiqueta,
         editionCode: normEdition,
@@ -2169,8 +2178,19 @@ class ProfileRepository {
     }
 
     // Si hay operaciones de subrayados pendientes en cola para este capítulo,
-    // devolver estado local + overlay de inmediato sin esperar a Firestore (R9).
+    // devolver estado local + overlay de inmediato sin esperar a Firestore (R9),
+    // disparando en paralelo un intento no bloqueante de vaciado de cola.
     if (await _hasPendingHighlightOpsForChapter(uid, libroId, capitulo)) {
+      unawaited(
+        _firestore
+            .flushPendingOperations(respectCooldown: true)
+            .catchError((Object e) {
+          debugPrint(
+            'ProfileRepository getHighlightsForChapter background flush: $e',
+          );
+          return 0;
+        }),
+      );
       final baseLocal = (uid != null && uid.isNotEmpty)
           ? await getHighlightsForChapterWeb(
               libroId,

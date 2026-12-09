@@ -88,6 +88,15 @@ class OfflineSyncCoordinator {
     _started = true;
 
     try {
+      // Sembrar UID ya autenticado (p. ej. tras Hot Restart en Web donde authStateChanges
+      // ya emitió antes de VerbumApp.initState) para no descartar eventos online tempranos.
+      if (_authUidStreamFactory == null) {
+        final currentUid = AuthService.instance.uid;
+        if (currentUid != null && currentUid.trim().isNotEmpty) {
+          _handleAuthUidChanged(currentUid);
+        }
+      }
+
       final authStream = _authUidStreamFactory != null
           ? _authUidStreamFactory()
           : AuthService.instance.authStateChanges.map((u) => u?.uid);
