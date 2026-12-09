@@ -18,6 +18,11 @@ class ContinueReadingCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final surfaceColor = isDark ? AppTheme.darkSurface : AppTheme.lightSurface;
+    final primaryText = isDark ? AppTheme.ivoryText : const Color(0xFF1B1B1E);
+    final secondaryText =
+        isDark ? AppTheme.mutedIvory : const Color(0xFF535049);
+    final gold = isDark ? AppTheme.primaryGold : const Color(0xFF9A7B22);
 
     final isAtStart = bookmark == null ||
         (bookmark!.libroId == 1 &&
@@ -26,135 +31,118 @@ class ContinueReadingCard extends StatelessWidget {
 
     final ref = bookmark?.referencia ?? 'Gn 1:1';
     final bookName = bookmark?.libroNombre ?? 'Génesis';
-    final actionTitle = isAtStart ? 'Comenzar en $ref' : 'Continuar en $ref';
-    final statusSubtitle = isAtStart ? 'Desde el principio (Paso 0)' : 'Última lectura';
+    final actionTitle = isAtStart ? 'Comenzar lectura en $ref' : 'Continuar lectura en $ref';
+    final statusSubtitle = isAtStart ? 'Lectura continua' : 'Tu último marcador';
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF23252A) : Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: AppTheme.primaryGold.withValues(alpha: 0.4),
-            width: 1.5,
+    return Semantics(
+      button: true,
+      label: '$actionTitle, $bookName',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: surfaceColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: AppTheme.sageAccent.withValues(alpha: isDark ? 0.35 : 0.4),
+              width: 1.1,
+            ),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            // Icono destacado de marcador
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: AppTheme.primaryGold.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: AppTheme.primaryGold.withValues(alpha: 0.3),
-                  width: 1,
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: AppTheme.sageAccent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppTheme.sageAccent.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.bookmark_added_rounded,
+                  color: AppTheme.sageAccent,
+                  size: 22,
                 ),
               ),
-              child: const Icon(
-                Icons.bookmark_added_rounded,
-                color: AppTheme.primaryGold,
-                size: 26,
-              ),
-            ),
-            const SizedBox(width: 16),
-
-            // Textos del marcador
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primaryGold.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          'MODO CORRIDO',
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
-                            color: AppTheme.primaryGold,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: gold.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'CONTINUAR LECTURA',
+                            style: AppTheme.uiStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.7,
+                              color: gold,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
+                        Text(
                           statusSubtitle,
-                          style: TextStyle(
+                          style: AppTheme.uiStyle(
                             fontSize: 12,
-                            color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
+                            color: secondaryText,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      actionTitle,
+                      style: AppTheme.uiStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: primaryText,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    actionTitle,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 17,
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    bookName,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
+                    const SizedBox(height: 2),
+                    Text(
+                      bookName,
+                      style: AppTheme.uiStyle(
+                        fontSize: 12.5,
+                        color: secondaryText,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-
-            if (!isAtStart && onResetToZero != null) ...[
-              IconButton(
-                tooltip: 'Reiniciar Modo Corrido desde cero (Génesis 1:1)',
-                onPressed: onResetToZero,
-                icon: Icon(
-                  Icons.restart_alt_rounded,
-                  size: 20,
-                  color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.55),
+                  ],
                 ),
               ),
-              const SizedBox(width: 4),
-            ],
-
-            // Flecha de acción
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppTheme.primaryGold.withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
+              if (!isAtStart && onResetToZero != null)
+                IconButton(
+                  tooltip: 'Reiniciar lectura continua en Génesis 1:1',
+                  onPressed: onResetToZero,
+                  icon: Icon(
+                    Icons.restart_alt_rounded,
+                    size: 20,
+                    color: secondaryText,
+                  ),
+                ),
+              Icon(
                 Icons.arrow_forward_ios_rounded,
                 size: 14,
-                color: AppTheme.primaryGold,
+                color: gold,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

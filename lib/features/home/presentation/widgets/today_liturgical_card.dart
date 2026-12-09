@@ -36,7 +36,7 @@ class TodayLiturgicalCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(24),
         child: Stack(
           children: [
-            // Marca de agua sutil de cruz / icono sagrado
+            // Marca de agua sutil editorial de Escritura
             Positioned(
               right: -15,
               bottom: -15,
@@ -54,9 +54,12 @@ class TodayLiturgicalCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Encabezado superior: Tiempo litúrgico y Rango
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  // Encabezado superior: Tiempo litúrgico y Rango (Wrap responsive sin overflow)
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -69,13 +72,15 @@ class TodayLiturgicalCard extends StatelessWidget {
                           children: [
                             Icon(Icons.calendar_today_rounded, size: 13, color: textColor),
                             const SizedBox(width: 6),
-                            Text(
-                              'HOY • ${day.tiempo.toUpperCase()}',
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.8,
+                            Flexible(
+                              child: Text(
+                                'HOY • ${day.tiempo.toUpperCase()}',
+                                style: TextStyle(
+                                  color: textColor,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.8,
+                                ),
                               ),
                             ),
                           ],
@@ -177,12 +182,14 @@ class TodayLiturgicalCard extends StatelessWidget {
                                 color: textColor,
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                '${lectura.tipoTitulo}: ${lectura.referencia}',
-                                style: TextStyle(
-                                  color: textColor,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                              Flexible(
+                                child: Text(
+                                  '${lectura.tipoTitulo}: ${lectura.referencia}',
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ],

@@ -175,7 +175,7 @@ final homeTabIndexProvider =
 // Notifier para ThemeMode (claro / oscuro / sistema)
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.system;
+  ThemeMode build() => ThemeMode.dark;
   void setThemeMode(ThemeMode mode) => state = mode;
 }
 
