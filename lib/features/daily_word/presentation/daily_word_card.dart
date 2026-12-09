@@ -12,14 +12,21 @@ final dailyWordServiceProvider = Provider<DailyWordService>((ref) {
   return DailyWordService(bibleRepository: bibleRepo);
 });
 
-/// Sección protagonista unificada «Guía bíblica para tu día» (Etapa 2.9 / Bloque 5B).
+enum _GuideMenuOption {
+  amor,
+  dineroTrabajo,
+  salud,
+  amistadArmonia,
+  paz,
+  alAzar,
+}
+
+/// Sección protagonista unificada y simplificada «Guía bíblica para tu día» (Etapa 2.9 / Bloque 5C).
 ///
-/// - Unifica «Palabra para hoy» y «Guía bíblica para tu día» sin duplicidades.
-/// - Gratuita, 100% offline y ecuménica, alimentada por 120 pasajes del corpus RVR09.
-/// - Conserva un pasaje diario estable y permite cambiarlo mediante los 5 temas
-///   exactos (Amor, Dinero y trabajo, Salud, Amistad y armonía, Paz) o «Al azar».
-/// - Composición floral protagonista (sin cruz) con alta legibilidad en modo claro y oscuro.
-/// - Integra acciones de Leer, Guardar y Compartir.
+/// - Mantiene la frase bíblica en tipografía serif grande y la composición floral offline (sin cruz).
+/// - Reemplaza los chips visibles por un control compacto «Temas» con menú desplegable
+///   (Amor, Dinero y trabajo, Salud, Amistad y armonía, Paz y Al azar).
+/// - Deja visibles únicamente las 3 acciones principales: Leer, Guardar y Compartir.
 class DailyWordCard extends ConsumerStatefulWidget {
   final ValueChanged<DailyWordPassage> onReadInContext;
   final Future<void> Function(DailyWordPassage passage) onSaveToRelicario;
@@ -134,6 +141,44 @@ class _DailyWordCardState extends ConsumerState<DailyWordCard> {
     }
   }
 
+  void _onMenuSelected(_GuideMenuOption option) {
+    switch (option) {
+      case _GuideMenuOption.amor:
+        _selectTheme(DailyWordTheme.amor);
+        break;
+      case _GuideMenuOption.dineroTrabajo:
+        _selectTheme(DailyWordTheme.dineroTrabajo);
+        break;
+      case _GuideMenuOption.salud:
+        _selectTheme(DailyWordTheme.salud);
+        break;
+      case _GuideMenuOption.amistadArmonia:
+        _selectTheme(DailyWordTheme.amistadArmonia);
+        break;
+      case _GuideMenuOption.paz:
+        _selectTheme(DailyWordTheme.paz);
+        break;
+      case _GuideMenuOption.alAzar:
+        _loadRandom();
+        break;
+    }
+  }
+
+  _GuideMenuOption _optionForTheme(DailyWordTheme theme) {
+    switch (theme) {
+      case DailyWordTheme.amor:
+        return _GuideMenuOption.amor;
+      case DailyWordTheme.dineroTrabajo:
+        return _GuideMenuOption.dineroTrabajo;
+      case DailyWordTheme.salud:
+        return _GuideMenuOption.salud;
+      case DailyWordTheme.amistadArmonia:
+        return _GuideMenuOption.amistadArmonia;
+      case DailyWordTheme.paz:
+        return _GuideMenuOption.paz;
+    }
+  }
+
   Future<void> _handleSave() async {
     final passage = _passage;
     if (passage == null || _isSaving) return;
@@ -215,7 +260,7 @@ class _DailyWordCardState extends ConsumerState<DailyWordCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Encabezado editorial unificado
+                    // Encabezado limpio con control compacto «Temas»
                     Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
@@ -244,65 +289,150 @@ class _DailyWordCardState extends ConsumerState<DailyWordCard> {
                             ),
                           ],
                         ),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (_passage != null)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: sageColor.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: sageColor.withValues(alpha: 0.42),
-                                  ),
-                                ),
-                                child: Text(
-                                  _passage!.isDailyDefault
-                                      ? 'Pasaje de hoy · ${_passage!.theme.label}'
-                                      : _isRandomMode
-                                          ? 'Al azar · ${_passage!.theme.label}'
-                                          : _passage!.theme.label,
-                                  style: AppTheme.uiStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: sageColor,
-                                  ),
-                                ),
-                              ),
-                            if (_passage != null && !_passage!.isDailyDefault)
-                              Semantics(
-                                button: true,
-                                label: 'Volver al pasaje de hoy',
-                                child: InkWell(
-                                  onTap: _loadDailyDefault,
-                                  borderRadius: BorderRadius.circular(20),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
+                        PopupMenuButton<_GuideMenuOption>(
+                          tooltip: 'Elegir tema o pasaje al azar',
+                          enabled: !_isLoading,
+                          onSelected: _onMenuSelected,
+                          color: surfaceColor,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: goldColor.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          itemBuilder: (context) => [
+                            ...DailyWordTheme.values.map((t) {
+                              final selected =
+                                  _selectedTheme == t && !_isRandomMode;
+                              return PopupMenuItem<_GuideMenuOption>(
+                                value: _optionForTheme(t),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      t.icon,
+                                      size: 17,
+                                      color: selected ? goldColor : sageColor,
                                     ),
-                                    child: Text(
-                                      'Hoy',
-                                      style: AppTheme.uiStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        t.label,
+                                        style: AppTheme.uiStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: selected
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: selected
+                                              ? goldColor
+                                              : primaryTextColor,
+                                        ),
+                                      ),
+                                    ),
+                                    if (selected)
+                                      Icon(
+                                        Icons.check_rounded,
+                                        size: 16,
                                         color: goldColor,
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const PopupMenuDivider(height: 8),
+                            PopupMenuItem<_GuideMenuOption>(
+                              value: _GuideMenuOption.alAzar,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.shuffle_rounded,
+                                    size: 17,
+                                    color:
+                                        _isRandomMode ? goldColor : sageColor,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Al azar',
+                                      style: AppTheme.uiStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: _isRandomMode
+                                            ? FontWeight.w700
+                                            : FontWeight.w600,
+                                        color: _isRandomMode
+                                            ? goldColor
+                                            : primaryTextColor,
                                       ),
                                     ),
                                   ),
-                                ),
+                                ],
                               ),
+                            ),
                           ],
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: surfaceColor.withValues(
+                                alpha: isDark ? 0.78 : 0.9,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: goldColor.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.tune_rounded,
+                                  size: 14,
+                                  color: goldColor,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Temas',
+                                  style: AppTheme.uiStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: goldColor,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: goldColor,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 22),
+
+                    if (_passage != null) ...[
+                      const SizedBox(height: 10),
+                      GestureDetector(
+                        onTap: _passage!.isDailyDefault
+                            ? null
+                            : _loadDailyDefault,
+                        child: Text(
+                          _passage!.isDailyDefault
+                              ? 'Pasaje de hoy · ${_passage!.theme.label}'
+                              : _isRandomMode
+                                  ? 'Al azar · ${_passage!.theme.label} · Toca para volver a hoy'
+                                  : '${_passage!.theme.label} · Toca para volver a hoy',
+                          style: AppTheme.uiStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: sageColor,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
 
                     // Frase bíblica protagonista: tipografía serif grande y elegante
                     if (_isLoading)
@@ -386,72 +516,9 @@ class _DailyWordCardState extends ConsumerState<DailyWordCard> {
                       height: 1,
                       color: goldColor.withValues(alpha: isDark ? 0.18 : 0.22),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
 
-                    // Exactamente 5 temas + opción «Al azar»
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ...DailyWordTheme.values.map((t) {
-                          final isSelected = _selectedTheme == t;
-                          return ChoiceChip(
-                            avatar: Icon(
-                              t.icon,
-                              size: 15,
-                              color: isSelected ? goldColor : sageColor,
-                            ),
-                            label: Text(t.label),
-                            selected: isSelected,
-                            onSelected: (_) => _selectTheme(t),
-                            showCheckmark: false,
-                            backgroundColor: surfaceColor.withValues(
-                              alpha: isDark ? 0.78 : 0.88,
-                            ),
-                            selectedColor: goldColor.withValues(alpha: 0.18),
-                            side: BorderSide(
-                              color: isSelected
-                                  ? goldColor.withValues(alpha: 0.75)
-                                  : primaryTextColor.withValues(alpha: 0.14),
-                            ),
-                            labelStyle: AppTheme.uiStyle(
-                              fontSize: 12.5,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: isSelected ? goldColor : primaryTextColor,
-                            ),
-                          );
-                        }),
-                        ActionChip(
-                          avatar: Icon(
-                            Icons.shuffle_rounded,
-                            size: 15,
-                            color: _isRandomMode ? goldColor : sageColor,
-                          ),
-                          label: const Text('Al azar'),
-                          onPressed: _isLoading ? null : _loadRandom,
-                          backgroundColor: _isRandomMode
-                              ? goldColor.withValues(alpha: 0.18)
-                              : surfaceColor.withValues(
-                                  alpha: isDark ? 0.78 : 0.88,
-                                ),
-                          side: BorderSide(
-                            color: _isRandomMode
-                                ? goldColor.withValues(alpha: 0.75)
-                                : sageColor.withValues(alpha: 0.45),
-                          ),
-                          labelStyle: AppTheme.uiStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: _isRandomMode ? goldColor : sageColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-
-                    // Acciones: Leer, Guardar y Compartir (responsive Wrap)
+                    // Solo 3 acciones principales visibles: Leer, Guardar y Compartir
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,

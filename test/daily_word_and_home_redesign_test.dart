@@ -210,22 +210,36 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
 
-        // 1. Modo oscuro en 320px x 1.5x -> 0 overflow
+        // 1. Modo oscuro en 320px x 1.5x -> 0 overflow, sin chips visibles, solo control compacto Temas y 3 acciones
         await pumpAtSize(const Size(320, 900), 1.5, theme: AppTheme.darkTheme);
         expect(tester.takeException(), isNull);
         expect(find.text('GUÍA BÍBLICA PARA TU DÍA'), findsOneWidget);
         expect(find.byType(FloralBotanicalBackground), findsOneWidget);
-        for (final t in DailyWordTheme.values) {
-          expect(find.text(t.label), findsOneWidget);
-        }
-        expect(find.text('Al azar'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(DailyWordCard),
+            matching: find.byType(ChoiceChip),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DailyWordCard),
+            matching: find.byType(ActionChip),
+          ),
+          findsNothing,
+        );
+        expect(find.text('Temas'), findsOneWidget);
+        expect(find.text('Leer'), findsOneWidget);
+        expect(find.text('Guardar'), findsOneWidget);
+        expect(find.text('Compartir'), findsOneWidget);
 
         // 2. Modo claro en 320px x 1.5x -> 0 overflow
         await pumpAtSize(const Size(320, 900), 1.5, theme: AppTheme.lightTheme);
         expect(tester.takeException(), isNull);
         expect(find.text('GUÍA BÍBLICA PARA TU DÍA'), findsOneWidget);
 
-        // 3. Desktop 1440px -> acciones Leer, Guardar, Compartir, tema y Al azar
+        // 3. Desktop 1440px -> acciones Leer, Guardar, Compartir y menú desplegable Temas (5 temas + Al azar)
         await pumpAtSize(const Size(1440, 900), 1.0, theme: AppTheme.darkTheme);
         expect(tester.takeException(), isNull);
 
@@ -250,20 +264,33 @@ void main() {
         await tester.tap(find.byTooltip('Cerrar'));
         await tester.pumpAndSettle();
 
+        // Abrir menú compacto «Temas» y comprobar exactamente los 5 temas + Al azar
+        await tester.tap(find.text('Temas'));
+        await tester.pumpAndSettle();
+        for (final t in DailyWordTheme.values) {
+          expect(find.text(t.label), findsOneWidget);
+        }
+        expect(find.text('Al azar'), findsOneWidget);
+
+        // Seleccionar un tema desde el menú
         await tester.tap(find.text('Dinero y trabajo'));
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 120)),
         );
-        await tester.pump();
-        expect(find.text('Hoy'), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(find.text('Dinero y trabajo · Toca para volver a hoy'), findsOneWidget);
 
+        // Seleccionar «Al azar» desde el menú
+        await tester.tap(find.text('Temas'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Al azar'));
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 120)),
         );
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Al azar · '), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         await tester.tap(find.text('Continuar lectura en Sal 23:4'));
