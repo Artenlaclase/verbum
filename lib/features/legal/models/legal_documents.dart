@@ -1,3 +1,5 @@
+import 'legal_institutional_data.dart';
+
 /// Versiones vigentes de los documentos legales de Verbum 2.0 (Etapa 6.2).
 /// Marco referencial: Legislación de Chile — Ley N.° 19.628, Ley N.° 21.719 y Ley N.° 19.496.
 class LegalDocumentVersions {
@@ -40,12 +42,8 @@ class LegalDocumentContent {
 class LegalDocumentsCatalog {
   LegalDocumentsCatalog._();
 
-  static const String _controllerPlaceholder =
-      '[PENDIENTE DE REVISIÓN LEGAL: Indicar Nombre o Razón Social del Responsable, '
-      'RUT, domicilio legal en Chile y correo oficial de contacto / Delegado de Protección de Datos.]';
-
   static LegalDocumentContent get(LegalDocumentType type) => switch (type) {
-        LegalDocumentType.terms => const LegalDocumentContent(
+        LegalDocumentType.terms => LegalDocumentContent(
             type: LegalDocumentType.terms,
             version: LegalDocumentVersions.currentVersion,
             subtitle: 'Borrador legal · Marco jurídico de Chile (Ley 19.496)',
@@ -57,7 +55,7 @@ class LegalDocumentsCatalog {
                     'abierta a personas y comunidades de todas las tradiciones cristianas. '
                     'La lectura de la Biblia (Reina-Valera 1909 de dominio público), la Guía '
                     'bíblica diaria, la búsqueda y el acceso offline son gratuitos de forma permanente.\n\n'
-                    '$_controllerPlaceholder',
+                    '${LegalInstitutionalData.controllerDisclosureBlock}',
               ),
               (
                 heading: '2. Registro y cuentas',
@@ -76,18 +74,18 @@ class LegalDocumentsCatalog {
                 heading: '4. Jurisdicción y vigencia',
                 body:
                     'Estos términos se rigen por las leyes de la República de Chile. '
-                    '[PENDIENTE DE REVISIÓN LEGAL: Confirmar tribunal competente y cláusula de modificaciones.]',
+                    '${LegalInstitutionalData.jurisdictionAndModificationsClause}',
               ),
             ],
           ),
-        LegalDocumentType.privacy => const LegalDocumentContent(
+        LegalDocumentType.privacy => LegalDocumentContent(
             type: LegalDocumentType.privacy,
             version: LegalDocumentVersions.currentVersion,
             subtitle: 'Borrador legal · Ley N.° 19.628 y Ley N.° 21.719 (Chile)',
             sections: [
               (
                 heading: '1. Responsable del tratamiento',
-                body: _controllerPlaceholder,
+                body: LegalInstitutionalData.controllerDisclosureBlock,
               ),
               (
                 heading: '2. Protección reforzada de datos sensibles (creencias religiosas)',
@@ -111,7 +109,7 @@ class LegalDocumentsCatalog {
                 body:
                     'Puedes exportar tus datos en formato JSON y solicitar la eliminación de tu '
                     'cuenta directamente desde Perfil → Mis comunicaciones y privacidad.\n\n'
-                    '[PENDIENTE DE REVISIÓN LEGAL: Definir plazos legales exactos de retención y borrado definitivo.]',
+                    '${LegalInstitutionalData.retentionAndDeletionClause}',
               ),
             ],
           ),
@@ -199,10 +197,7 @@ class LegalDocumentsCatalog {
               ),
               (
                 heading: '4. Aspectos tributarios pendientes',
-                body:
-                    '[PENDIENTE DE REVISIÓN LEGAL Y TRIBUTARIA: Inicio de actividades ante SII, '
-                    'emisión de boleta/factura electrónica (DTE), tratamiento de IVA y habilitación '
-                    'oficial de Flow.cl en producción.]',
+                body: LegalInstitutionalData.taxAndSiiClause,
               ),
             ],
           ),
